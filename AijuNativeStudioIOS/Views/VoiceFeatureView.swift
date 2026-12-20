@@ -125,14 +125,6 @@ struct VoiceFeatureView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                StudioFlowHeaderView(
-                    steps: ["录制音色", "选择歌曲", "合成翻唱", "成片"],
-                    activeStep: step,
-                    statusText: headerStatus,
-                    onNewProject: onNewProject,
-                    onStepClick: nil
-                )
-
                 if !store.isLoggedIn {
                     FeatureGuestBannerView(onShowLogin: onShowLogin)
                 }
@@ -232,18 +224,21 @@ struct VoiceFeatureView: View {
                 .foregroundColor(AijuTheme.textSecondary)
             HStack(spacing: 8) {
                 Button(recording ? "■ 停止录音（\(recSeconds)s）" : "● 录制音色") {
-                    toggleRecording()
+                    if requireLogin("登录后才能录制音色样本") {
+                        toggleRecording()
+                    }
                 }
                 .buttonStyle(AijuOutlineButtonStyle())
-                .disabled(!store.isLoggedIn || uploadBusy)
+                .disabled(uploadBusy)
 
                 Button(uploadBusy ? "上传中…" : "上传音色样本") {
-                    showRefPicker = true
+                    if requireLogin("登录后才能上传音色样本") {
+                        showRefPicker = true
+                    }
                 }
                 .buttonStyle(AijuOutlineButtonStyle())
-                .disabled(!store.isLoggedIn || uploadBusy || recording)
+                .disabled(uploadBusy || recording)
             }
-            .opacity(store.isLoggedIn ? 1 : 0.55)
 
             if let r = ref {
                 HStack(alignment: .top, spacing: 8) {
@@ -284,12 +279,15 @@ struct VoiceFeatureView: View {
             HStack(spacing: 8) {
                 Button("🔗 从链接添加") { showLink.toggle() }
                     .buttonStyle(AijuOutlineButtonStyle())
-                    .disabled(!store.isLoggedIn || uploadBusy)
-                Button(uploadBusy ? "上传中…" : "上传原唱") { showSongPicker = true }
-                    .buttonStyle(AijuOutlineButtonStyle())
-                    .disabled(!store.isLoggedIn || uploadBusy || recording)
+                    .disabled(uploadBusy)
+                Button(uploadBusy ? "上传中…" : "上传原唱") {
+                    if requireLogin("登录后才能上传原唱歌曲") {
+                        showSongPicker = true
+                    }
+                }
+                .buttonStyle(AijuOutlineButtonStyle())
+                .disabled(uploadBusy || recording)
             }
-            .opacity(store.isLoggedIn ? 1 : 0.55)
 
             if showLink {
                 VStack(alignment: .leading, spacing: 6) {
@@ -302,8 +300,8 @@ struct VoiceFeatureView: View {
                         Task { @MainActor in await importFromLink() }
                     }
                     .buttonStyle(AijuPrimaryButtonStyle())
-                    .disabled(!store.isLoggedIn || importingLink || uploadBusy || linkUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(store.isLoggedIn && !importingLink && !uploadBusy && !linkUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.55)
+                    .disabled(importingLink || uploadBusy || linkUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(!importingLink && !uploadBusy && !linkUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.55)
                 }
             }
 
@@ -342,10 +340,14 @@ struct VoiceFeatureView: View {
                         .font(.system(size: 11))
                         .foregroundColor(AijuTheme.textSecondary)
                         .multilineTextAlignment(.center)
-                    Button("上传原唱") { showSongPicker = true }
-                        .buttonStyle(AijuOutlineButtonStyle())
-                        .disabled(!store.isLoggedIn || uploadBusy)
-                        .frame(maxWidth: 180)
+                    Button("上传原唱") {
+                        if requireLogin("登录后才能上传原唱歌曲") {
+                            showSongPicker = true
+                        }
+                    }
+                    .buttonStyle(AijuOutlineButtonStyle())
+                    .disabled(uploadBusy)
+                    .frame(maxWidth: 180)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity)
@@ -432,7 +434,7 @@ struct VoiceFeatureView: View {
                             VoiceMiniButton(title: yycImportId == item.id ? "入库中…" : "入库", primary: true) {
                                 Task { @MainActor in await importYyc(item) }
                             }
-                            .disabled(!store.isLoggedIn || !yycImportId.isEmpty || uploadBusy)
+                            .disabled(!yycImportId.isEmpty || uploadBusy)
                         }
                     }
                     .padding(.vertical, 5)
@@ -547,7 +549,7 @@ struct VoiceFeatureView: View {
                         saveState()
                     }
                 )
-                .disabled(!store.isLoggedIn || generating)
+                .disabled(generating)
             }
 
             HStack(spacing: 6) {
@@ -622,7 +624,7 @@ struct VoiceFeatureView: View {
     }
 
     private var canGenerate: Bool {
-        store.isLoggedIn && ref != nil && selectedSong != nil && !generating && !uploadBusy
+        ref != nil && selectedSong != nil && !generating && !uploadBusy
     }
 
     private var providerColor: Color {
@@ -785,6 +787,23 @@ struct VoiceFeatureView: View {
 
     private func toast(_ msg: String) { store.showToast(msg) }
 
+    private func requireLogin(_ message: String = "请先登录爱剧AI账号") -> Bool {
+        if store.isLoggedIn && api.hasToken { return true }
+        toast(message)
+        onShowLogin()
+        return false
+    }
+
+    private func handleAuthError(_ error: Error) -> Bool {
+        if let e = error as? VoiceApiError, e.status == 401 || e.status == 403 {
+            store.logout()
+            toast("登录已过期，请重新登录爱剧AI账号")
+            onShowLogin()
+            return true
+        }
+        return false
+    }
+
     private func togglePlay(key: String, url: String) {
         player.toggle(key: key, urlString: api.resolveUrl(url))
     }
@@ -891,7 +910,7 @@ struct VoiceFeatureView: View {
     }
 
     private func handleRefFile(_ url: URL) async {
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能上传音色样本") else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -905,7 +924,7 @@ struct VoiceFeatureView: View {
     }
 
     private func handleSongFile(_ url: URL) async {
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能上传原唱歌曲") else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -919,6 +938,7 @@ struct VoiceFeatureView: View {
     }
 
     private func uploadRef(data: Data, name: String, mime: String) async {
+        guard requireLogin("登录后才能上传音色样本") else { return }
         if uploadBusy { toast("正在上传，请稍候"); return }
         uploadBusy = true
         statusMsg = "上传音色样本…"
@@ -937,11 +957,14 @@ struct VoiceFeatureView: View {
             saveState()
             toast("音色样本已准备好")
         } catch {
-            toast("音色上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            if !handleAuthError(error) {
+                toast("音色上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            }
         }
     }
 
     private func uploadSong(data: Data, fileName: String) async {
+        guard requireLogin("登录后才能上传原唱歌曲") else { return }
         if uploadBusy { toast("正在上传，请稍候"); return }
         uploadBusy = true
         statusMsg = "上传原唱…"
@@ -955,7 +978,9 @@ struct VoiceFeatureView: View {
             let song = makeSong(title: title, artist: artist, name: playName, url: playUrl)
             addSongAndSelect(song, message: "已加入曲库：\(song.title)")
         } catch {
-            toast("上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            if !handleAuthError(error) {
+                toast("上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            }
         }
         uploadBusy = false
         statusMsg = ""
@@ -964,7 +989,7 @@ struct VoiceFeatureView: View {
     private func importFromLink() async {
         let url = linkUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty else { toast("请粘贴歌曲直链"); return }
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能从链接导入歌曲") else { return }
         if uploadBusy || importingLink { return }
         importingLink = true
         statusMsg = "正在从链接导入歌曲…"
@@ -980,7 +1005,9 @@ struct VoiceFeatureView: View {
             linkTitle = ""
             linkArtist = ""
         } catch {
-            toast("导入失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            if !handleAuthError(error) {
+                toast("导入失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            }
         }
     }
 
@@ -1003,7 +1030,7 @@ struct VoiceFeatureView: View {
     }
 
     private func importYyc(_ item: YycSong) async {
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能从音乐查入库歌曲") else { return }
         if !yycImportId.isEmpty || uploadBusy { return }
         yycImportId = item.id
         statusMsg = "正在从音乐查导入到曲库…"
@@ -1024,7 +1051,9 @@ struct VoiceFeatureView: View {
             yycSearched = false
             yycQuery = ""
         } catch {
-            toast("入库失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            if !handleAuthError(error) {
+                toast("入库失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            }
         }
         yycImportId = ""
         statusMsg = ""
@@ -1035,7 +1064,7 @@ struct VoiceFeatureView: View {
             finishRecording()
             return
         }
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能录制音色样本") else { return }
         if uploadBusy { toast("正在上传，请稍候"); return }
         Task { @MainActor in
             let granted = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
@@ -1085,7 +1114,8 @@ struct VoiceFeatureView: View {
         recorder = nil
         guard let url = recURL else { statusMsg = ""; return }
         recURL = nil
-        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.intValue ?? 0
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
         if size < 1000 {
             try? FileManager.default.removeItem(at: url)
             statusMsg = ""
@@ -1104,7 +1134,7 @@ struct VoiceFeatureView: View {
     }
 
     private func startGenerate() async {
-        guard store.isLoggedIn else { onShowLogin(); return }
+        guard requireLogin("登录后才能生成 AI 翻唱") else { return }
         guard let r = ref else { toast("先录制或上传音色样本"); return }
         guard let song = selectedSong else { toast("先从曲库点一首原唱"); return }
         if generating { return }
@@ -1130,11 +1160,13 @@ struct VoiceFeatureView: View {
             jobId = ""
             statusMsg = ""
             let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
-            if msg.contains("超过 5 分钟") {
-                statusMsg = "原唱超过 5 分钟，当前最长支持 5 分钟。"
-                toast("原唱超过 5 分钟，当前最长支持 5 分钟")
-            } else {
-                toast("创建翻唱失败：\(msg)")
+            if !handleAuthError(error) {
+                if msg.contains("超过 5 分钟") {
+                    statusMsg = "原唱超过 5 分钟，当前最长支持 5 分钟。"
+                    toast("原唱超过 5 分钟，当前最长支持 5 分钟")
+                } else {
+                    toast("创建翻唱失败：\(msg)")
+                }
             }
             saveState()
         }
