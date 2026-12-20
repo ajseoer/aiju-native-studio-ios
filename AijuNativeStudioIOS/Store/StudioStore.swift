@@ -10,10 +10,12 @@ final class StudioStore: ObservableObject {
     @Published var agentMessages: [AgentMessage] = []
     @Published var isStreaming: Bool = false
     @Published var toast: String?
+    @Published var authError: String?
     @Published var videoStatus: String = ""
     @Published var videoURL: String?
     @Published var isVideoGenerating: Bool = false
 
+    let voiceApi = AijuVoiceApi.shared
     private var streamTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private let selectedKey = "aiju_ios_selected_project"
@@ -21,7 +23,7 @@ final class StudioStore: ObservableObject {
     static let sampleVideoURL = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 
     init() {
-        isLoggedIn = defaults.bool(forKey: "aiju_ios_logged_in")
+        isLoggedIn = voiceApi.hasToken
         isMember = defaults.bool(forKey: "aiju_ios_member")
         loadProjects()
         ensureAgentGreeting()
@@ -81,20 +83,29 @@ final class StudioStore: ObservableObject {
         }
     }
 
-    func login(username: String, password: String) -> Bool {
+    func login(username: String, password: String) async -> Bool {
+        authError = nil
         if username.trimmingCharacters(in: .whitespaces).isEmpty || password.trimmingCharacters(in: .whitespaces).isEmpty {
-            showToast("请输入账号和密码")
+            authError = "请输入账号和密码"
             return false
         }
-        isLoggedIn = true
-        defaults.set(true, forKey: "aiju_ios_logged_in")
-        showToast("已登录，解锁完整创建与生成功能")
-        return true
+        do {
+            try await voiceApi.login(username: username, password: password)
+            isLoggedIn = true
+            defaults.set(true, forKey: "aiju_ios_logged_in")
+            showToast("已登录，已连接爱剧AI账号")
+            return true
+        } catch {
+            let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
+            authError = msg
+            return false
+        }
     }
 
     func logout() {
         isLoggedIn = false
         defaults.set(false, forKey: "aiju_ios_logged_in")
+        Task { await voiceApi.logout() }
         showToast("已退出登录，返回游客只读模式")
     }
 

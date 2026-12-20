@@ -440,27 +440,44 @@ struct LoginSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var username = ""
     @State private var password = ""
+    @State private var loading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("登录解锁完整功能")
                 .font(.system(size: 21, weight: .bold))
-            Text("当前为本地占位登录；接入真实后端时替换为账号接口。")
+            Text("使用爱剧AI账号登录（与网页端同一账号体系）。")
                 .font(.system(size: 12))
                 .foregroundColor(AijuTheme.textSecondary)
             AijuTextField(title: "账号", text: $username)
             AijuTextField(title: "密码", text: $password, isSecure: true)
-            Button("登录") {
-                if store.login(username: username, password: password) {
-                    dismiss()
+            if let error = store.authError, !error.isEmpty {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(hex: "B42318"))
+            }
+            Button {
+                guard !loading else { return }
+                loading = true
+                Task {
+                    let ok = await store.login(username: username, password: password)
+                    loading = false
+                    if ok { dismiss() }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if loading { ProgressView().tint(.white) }
+                    Text(loading ? "正在登录…" : "登录")
                 }
             }
             .buttonStyle(AijuPrimaryButtonStyle())
-            .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty || password.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabled(loading || username.trimmingCharacters(in: .whitespaces).isEmpty || password.trimmingCharacters(in: .whitespaces).isEmpty)
+            .opacity(loading || username.trimmingCharacters(in: .whitespaces).isEmpty || password.trimmingCharacters(in: .whitespaces).isEmpty ? 0.55 : 1)
             Spacer(minLength: 0)
         }
         .padding(22)
         .background(AijuTheme.surface)
+        .onAppear { store.authError = nil }
     }
 }
 
