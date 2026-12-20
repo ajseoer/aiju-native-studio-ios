@@ -1,0 +1,824 @@
+import SwiftUI
+import Combine
+import AVKit
+
+struct ConversationCardView: View {
+    @EnvironmentObject var store: StudioStore
+    @Binding var prompt: String
+    @Binding var selectedStyle: String
+    @Binding var totalSeconds: Int
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(AijuTheme.green)
+                    .frame(width: 8, height: 8)
+                Text("创作对话")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(AijuTheme.text)
+                Spacer()
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(AijuTheme.green)
+                        .frame(width: 6, height: 6)
+                    Text(store.isStreaming ? "生成中…" : "云端已同步")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(AijuTheme.green)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(AijuTheme.greenSoft)
+                .clipShape(Capsule())
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("导演 Agent")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AijuTheme.textSecondary)
+                    Spacer()
+                    Button("重来") {
+                        store.resetAgentConversation()
+                        if !store.isStreaming { prompt = "" }
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(AijuTheme.textSecondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(AijuTheme.surface)
+                    .overlay(Capsule().stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
+                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
+                    .disabled(store.isStreaming)
+                }
+
+                ForEach(store.agentMessages) { message in
+                    AgentBubbleView(message: message)
+                }
+
+                if store.isStreaming {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(AijuTheme.primary)
+                }
+
+                AijuTextEditor(
+                    text: $prompt,
+                    placeholder: "写清：主角是谁 + 遇到什么困境 + 想要的反转。\n也可以点下方 AI 灵感提示，直接填入或修改后发送。",
+                    minHeight: 88
+                )
+                .disabled(!store.isLoggedIn || store.isStreaming)
+                .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.65)
+
+                HStack(spacing: 8) {
+                    PickerBoxView(
+                        selectedValue: selectedStyle,
+                        options: PromptLibrary.styles.map { PickerOption(value: $0, label: $0) },
+                        onSelect: { newStyle in
+                            selectedStyle = newStyle
+                            totalSeconds = PromptLibrary.autoTotalForStyle(newStyle)
+                        }
+                    )
+                    .disabled(!store.isLoggedIn || store.isStreaming)
+                    .frame(maxWidth: 105)
+
+                    PickerBoxView(
+                        selectedValue: String(totalSeconds),
+                        options: PromptLibrary.durations.map {
+                            PickerOption(value: String($0), label: PromptLibrary.durationLabel($0))
+                        },
+                        onSelect: { value in
+                            if let seconds = Int(value) { totalSeconds = seconds }
+                        }
+                    )
+                    .disabled(!store.isLoggedIn || store.isStreaming)
+                    .frame(maxWidth: 130)
+
+                    if store.isStreaming {
+                        Button("停止") {
+                            store.stopStreaming()
+                        }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(AijuTheme.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AijuTheme.primary.opacity(0.5), lineWidth: 1))
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty else { return }
+                            store.submitPrompt(prompt: text, style: selectedStyle, totalSeconds: totalSeconds)
+                            prompt = ""
+                        } label: {
+                            Text("发送")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 11)
+                                .background(AijuTheme.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!store.isLoggedIn || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(store.isLoggedIn && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.45)
+                    }
+                }
+
+                if !store.isLoggedIn {
+                    Text("游客模式：登录后可填写想法、选择风格与单集时长并使用 AI 生成。")
+                        .font(.system(size: 11))
+                        .foregroundColor(AijuTheme.textSecondary)
+                }
+
+                IdeaSuggestionsPanelView(
+                    style: selectedStyle,
+                    onPick: { idea in
+                        if !store.isLoggedIn {
+                            store.showToast("游客模式：请先登录后使用 AI 灵感提示")
+                        } else if !store.isStreaming {
+                            prompt = idea
+                            store.showToast("已填入输入框，可以直接修改或发送")
+                        }
+                    }
+                )
+            }
+            .padding(10)
+            .background(AijuTheme.surface)
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .padding(12)
+        .aijuCard(color: AijuTheme.chatBg, radius: 18, borderColor: AijuTheme.primaryDark.opacity(0.12))
+    }
+}
+
+struct AgentBubbleView: View {
+    let message: AgentMessage
+
+    var body: some View {
+        if message.role == "user" {
+            HStack {
+                Spacer(minLength: 36)
+                Text(message.content)
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(hex: "7A2308"))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(AijuTheme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("导演")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color(hex: "7A2308"))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AijuTheme.primarySoft.opacity(0.85))
+                    .clipShape(Capsule())
+                VStack(alignment: .leading, spacing: 5) {
+                    if message.streaming {
+                        HStack(spacing: 5) {
+                            ProgressView().scaleEffect(0.55)
+                            Text("Agent 正在生成…")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(AijuTheme.primary)
+                        }
+                    }
+                    Text(message.content)
+                        .font(.system(size: 13))
+                        .foregroundColor(AijuTheme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AijuTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct IdeaSuggestionsPanelView: View {
+    let style: String
+    let onPick: (String) -> Void
+
+    @State private var batchIndex = 0
+    @State private var autoPlay = true
+    @State private var currentPage = 0
+    private let timer = Timer.publish(every: 4.5, on: .main, in: .common).autoconnect()
+
+    private var prompts: [String] {
+        PromptLibrary.batch(style, index: batchIndex)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text("✦")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(AijuTheme.primary)
+                Text("AI 灵感提示 · 点击填入")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(AijuTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                Text(style)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color(hex: "7A2308"))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(AijuTheme.primarySoft)
+                    .clipShape(Capsule())
+                    .lineLimit(1)
+                Button("↻ 换一批") {
+                    let count = PromptLibrary.batchCount(style)
+                    batchIndex = count > 0 ? (batchIndex + 1) % count : 0
+                    currentPage = 0
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(AijuTheme.primary)
+                .buttonStyle(.plain)
+            }
+
+            TabView(selection: $currentPage) {
+                ForEach(prompts.indices, id: \.self) { index in
+                    let text = prompts[index]
+                    Button {
+                        onPick(text)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(text)
+                                .font(.system(size: 12))
+                                .foregroundColor(AijuTheme.text)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                            ZStack {
+                                Circle()
+                                    .fill(AijuTheme.primarySoft)
+                                    .frame(width: 30, height: 30)
+                                Text("↗")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(Color(hex: "7A2308"))
+                            }
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+                        .background(AijuTheme.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(.horizontal, 1)
+                    }
+                    .buttonStyle(.plain)
+                    .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 100)
+            .onChange(of: style) { _ in
+                batchIndex = 0
+                currentPage = 0
+            }
+            .onChange(of: batchIndex) { _ in
+                currentPage = 0
+            }
+            .onReceive(timer) { _ in
+                guard autoPlay, prompts.count > 1 else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    currentPage = (currentPage + 1) % prompts.count
+                }
+            }
+
+            HStack(spacing: 5) {
+                ForEach(prompts.indices, id: \.self) { index in
+                    Circle()
+                        .fill(index == currentPage ? AijuTheme.primary : AijuTheme.line)
+                        .frame(width: index == currentPage ? 6 : 4, height: index == currentPage ? 6 : 4)
+                }
+                Spacer()
+                Button(autoPlay ? "自动播放中 · 点此暂停" : "已暂停 · 点此自动播放") {
+                    autoPlay.toggle()
+                }
+                .font(.system(size: 11))
+                .foregroundColor(AijuTheme.textSecondary)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(AijuTheme.surface)
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color(hex: "FFDDC2"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+struct CreationStudioCardView: View {
+    @EnvironmentObject var store: StudioStore
+    @State private var rightTab = 0
+
+    private var segments: [ScriptSegment] {
+        (store.currentProject?.segments ?? []).sorted(by: { $0.startSec < $1.startSec })
+    }
+
+    private var chars: Int {
+        segments.reduce(0) { $0 + $1.content.count }
+    }
+
+    private var shotCount: Int {
+        store.currentProject?.shots.count ?? 0
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(AijuTheme.green)
+                    .frame(width: 8, height: 8)
+                Text("创作台")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(AijuTheme.text)
+                Text("方案与分镜 · 文稿 \(chars) 字")
+                    .font(.system(size: 11))
+                    .foregroundColor(AijuTheme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    Button {
+                        rightTab = 0
+                    } label: {
+                        Text("▤ 方案")
+                            .font(.system(size: 12, weight: rightTab == 0 ? .bold : .medium))
+                            .foregroundColor(rightTab == 0 ? AijuTheme.primary : AijuTheme.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(rightTab == 0 ? AijuTheme.surface : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        rightTab = 1
+                    } label: {
+                        Text("▥ 文稿")
+                            .font(.system(size: 12, weight: rightTab == 1 ? .bold : .medium))
+                            .foregroundColor(rightTab == 1 ? AijuTheme.primary : AijuTheme.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(rightTab == 1 ? AijuTheme.surface : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(3)
+                .background(AijuTheme.surfaceVariant.opacity(0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if rightTab == 0 {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("从文稿生成分镜")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(AijuTheme.text)
+                    Text("文稿写好后，用专业分镜接口拆成 12 字段镜头，再合成 45 秒视频分镜；不改写台词。")
+                        .font(.system(size: 13))
+                        .foregroundColor(AijuTheme.textSecondary)
+                    Text("当前文稿 \(chars) 字")
+                        .font(.system(size: 14))
+                        .foregroundColor(AijuTheme.text)
+                        .padding(.top, 4)
+                    Button {
+                        store.regenerateStoryboard()
+                    } label: {
+                        Text("拆成 45 秒分镜")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                            .background(AijuTheme.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.isLoggedIn || segments.isEmpty || store.isStreaming)
+                    .opacity(store.isLoggedIn && !segments.isEmpty && !store.isStreaming ? 1 : 0.45)
+                    Text("专业分镜按量扣积分，失败自动退；不可用时自动用本地拆分。" + (shotCount > 0 ? " 当前已有 \(shotCount) 条分镜。" : ""))
+                        .font(.system(size: 11))
+                        .foregroundColor(AijuTheme.textSecondary)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AijuTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.65), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("剧本文稿")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(AijuTheme.text)
+                        Spacer()
+                        Button("+ 片段") { store.addSegment() }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(AijuTheme.primary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
+                            .buttonStyle(.plain)
+                            .disabled(!store.isLoggedIn)
+                            .opacity(store.isLoggedIn ? 1 : 0.45)
+                        ShareLink(item: store.exportScriptText()) {
+                            Text("导出TXT")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(AijuTheme.primary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!store.isLoggedIn)
+                        .opacity(store.isLoggedIn ? 1 : 0.45)
+                    }
+                    if !store.isLoggedIn {
+                        GuestBannerView()
+                    }
+                    if segments.isEmpty {
+                        EmptyHintView(text: "还没有剧本内容。可以在上方填写想法或点击 AI 灵感提示，让 Agent 生成 45 秒分段剧本。")
+                    } else {
+                        ForEach(segments.indices, id: \.self) { index in
+                            let segment = segments[index]
+                            SegmentEditorCard(index: index, segmentID: segment.id, canEdit: store.isLoggedIn)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .aijuCard(color: .white, radius: 16, borderColor: Color(hex: "18140E").opacity(0.06))
+    }
+}
+
+struct SegmentEditorCard: View {
+    @EnvironmentObject var store: StudioStore
+    let index: Int
+    let segmentID: UUID
+    let canEdit: Bool
+
+    private var segment: ScriptSegment? {
+        store.currentProject?.segments.first(where: { $0.id == segmentID })
+    }
+
+    var body: some View {
+        if let segment = segment {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("第\(index + 1)段")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(AijuTheme.text)
+                    Spacer()
+                    Text("\(segment.startSec)–\(segment.endSec)秒")
+                        .font(.system(size: 12))
+                        .foregroundColor(AijuTheme.textSecondary)
+                    if canEdit {
+                        Button {
+                            store.deleteSegment(segment)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundColor(AijuTheme.textSecondary)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                AijuTextEditor(
+                    text: Binding(
+                        get: { segment.content },
+                        set: { newValue in
+                            var updated = segment
+                            updated.content = newValue
+                            store.updateSegment(updated)
+                        }
+                    ),
+                    placeholder: "剧本文本",
+                    minHeight: 96
+                )
+                .disabled(!canEdit)
+                .opacity(canEdit ? 1 : 0.75)
+            }
+            .padding(12)
+            .background(AijuTheme.surface)
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.line.opacity(0.55), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}
+
+struct GuestBannerView: View {
+    var body: some View {
+        Text("游客只读模式：示例内容不可编辑；登录后解锁新建、编辑、AI 完整生成、保存与导出。")
+            .font(.system(size: 12))
+            .foregroundColor(Color(hex: "7A2308"))
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AijuTheme.primarySoft)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct EmptyHintView: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(AijuTheme.textSecondary)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AijuTheme.surfaceVariant.opacity(0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct CharactersTabView: View {
+    @EnvironmentObject var store: StudioStore
+
+    private var characters: [CharacterProfile] {
+        store.currentProject?.characters ?? []
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button("从剧本提取角色") { store.regenerateCharacters() }
+                    .buttonStyle(AijuOutlineButtonStyle())
+                    .disabled(!store.isLoggedIn || (store.currentProject?.segments.isEmpty ?? true))
+                    .opacity(store.isLoggedIn && !(store.currentProject?.segments.isEmpty ?? true) ? 1 : 0.45)
+                Button("+ 角色") { store.addCharacter() }
+                    .buttonStyle(AijuOutlineButtonStyle())
+                    .disabled(!store.isLoggedIn)
+                    .opacity(store.isLoggedIn ? 1 : 0.45)
+            }
+            if !store.isLoggedIn {
+                GuestBannerView()
+            }
+            if characters.isEmpty {
+                EmptyHintView(text: "还没有角色。生成剧本后会自动提取，也可以手动添加角色。")
+            } else {
+                ForEach(characters.indices, id: \.self) { index in
+                    let character = characters[index]
+                    CharacterEditorCard(index: index, characterID: character.id, canEdit: store.isLoggedIn)
+                }
+            }
+        }
+    }
+}
+
+struct CharacterEditorCard: View {
+    @EnvironmentObject var store: StudioStore
+    let index: Int
+    let characterID: UUID
+    let canEdit: Bool
+
+    private var character: CharacterProfile? {
+        store.currentProject?.characters.first(where: { $0.id == characterID })
+    }
+
+    var body: some View {
+        if let character = character {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("角色 \(index + 1)")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(AijuTheme.text)
+                    Spacer()
+                    if canEdit {
+                        Button {
+                            store.deleteCharacter(character)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundColor(AijuTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                AijuTextField(title: "角色名", text: Binding(
+                    get: { character.name },
+                    set: { var c = character; c.name = $0; store.updateCharacter(c) }
+                ))
+                .disabled(!canEdit)
+                AijuTextEditor(text: Binding(
+                    get: { character.persona },
+                    set: { var c = character; c.persona = $0; store.updateCharacter(c) }
+                ), placeholder: "人设描述", minHeight: 60)
+                .disabled(!canEdit)
+                AijuTextEditor(text: Binding(
+                    get: { character.appearance },
+                    set: { var c = character; c.appearance = $0; store.updateCharacter(c) }
+                ), placeholder: "外貌 / 形象描述", minHeight: 60)
+                .disabled(!canEdit)
+            }
+            .padding(12)
+            .aijuCard(radius: 14)
+        }
+    }
+}
+
+struct StoryboardTabView: View {
+    @EnvironmentObject var store: StudioStore
+
+    private var shots: [StoryboardShot] {
+        store.currentProject?.shots ?? []
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button("从剧本生成分镜") { store.regenerateStoryboard() }
+                    .buttonStyle(AijuOutlineButtonStyle())
+                    .disabled(!store.isLoggedIn || (store.currentProject?.segments.isEmpty ?? true))
+                    .opacity(store.isLoggedIn && !(store.currentProject?.segments.isEmpty ?? true) ? 1 : 0.45)
+                Button("+ 分镜") { store.addShot() }
+                    .buttonStyle(AijuOutlineButtonStyle())
+                    .disabled(!store.isLoggedIn)
+                    .opacity(store.isLoggedIn ? 1 : 0.45)
+                ShareLink(item: store.exportStoryboardText()) {
+                    Text("导出TXT")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(AijuTheme.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AijuTheme.primary.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(!store.isLoggedIn)
+                .opacity(store.isLoggedIn ? 1 : 0.45)
+            }
+            if !store.isLoggedIn {
+                GuestBannerView()
+            }
+            if shots.isEmpty {
+                EmptyHintView(text: "还没有分镜。可以点击「从剧本生成分镜」或手动添加。")
+            } else {
+                ForEach(shots.indices, id: \.self) { index in
+                    let shot = shots[index]
+                    ShotEditorCard(index: index, shotID: shot.id, canEdit: store.isLoggedIn)
+                }
+            }
+        }
+    }
+}
+
+struct ShotEditorCard: View {
+    @EnvironmentObject var store: StudioStore
+    let index: Int
+    let shotID: UUID
+    let canEdit: Bool
+
+    private var shot: StoryboardShot? {
+        store.currentProject?.shots.first(where: { $0.id == shotID })
+    }
+
+    var body: some View {
+        if let shot = shot {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("镜头 \(index + 1)")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(AijuTheme.text)
+                    Spacer()
+                    Stepper(value: Binding(
+                        get: { shot.durationSec },
+                        set: { var s = shot; s.durationSec = $0; store.updateShot(s) }
+                    ), in: 5...120, step: 5) {
+                        Text("\(shot.durationSec) 秒")
+                            .font(.system(size: 12))
+                            .foregroundColor(AijuTheme.textSecondary)
+                    }
+                    .disabled(!canEdit)
+                    if canEdit {
+                        Button {
+                            store.deleteShot(shot)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundColor(AijuTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                AijuTextField(title: "场景描述", text: Binding(
+                    get: { shot.sceneDescription },
+                    set: { var s = shot; s.sceneDescription = $0; store.updateShot(s) }
+                ))
+                .disabled(!canEdit)
+                AijuTextEditor(text: Binding(
+                    get: { shot.visualDescription },
+                    set: { var s = shot; s.visualDescription = $0; store.updateShot(s) }
+                ), placeholder: "镜头画面描述", minHeight: 72)
+                .disabled(!canEdit)
+            }
+            .padding(12)
+            .aijuCard(radius: 14)
+        }
+    }
+}
+
+struct VideoTabView: View {
+    @EnvironmentObject var store: StudioStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("视频生成")
+                .font(.system(size: 16, weight: .bold))
+            Text("当前项目：\(store.currentProject?.name ?? "未选择") · \(store.currentProject?.shots.count ?? 0) 条分镜")
+                .font(.system(size: 12))
+                .foregroundColor(AijuTheme.textSecondary)
+            Button {
+                store.generateVideo()
+            } label: {
+                HStack(spacing: 6) {
+                    if store.isVideoGenerating {
+                        ProgressView().scaleEffect(0.7)
+                    }
+                    Text(store.isVideoGenerating ? "正在生成视频…" : "生成视频（本地演示）")
+                }
+            }
+            .buttonStyle(AijuPrimaryButtonStyle())
+            .disabled(!store.isLoggedIn || store.isVideoGenerating)
+            .opacity(store.isLoggedIn && !store.isVideoGenerating ? 1 : 0.45)
+            if !store.isLoggedIn {
+                GuestBannerView()
+            }
+            if !store.videoStatus.isEmpty {
+                Text(store.videoStatus)
+                    .font(.system(size: 12))
+                    .foregroundColor(AijuTheme.textSecondary)
+            }
+            if let url = store.videoURL {
+                DemoVideoPlayerView(urlString: url)
+                    .frame(height: 210)
+                Text("当前为本地占位预览视频，接入真实视频服务后可替换为真实生成结果。")
+                    .font(.system(size: 11))
+                    .foregroundColor(AijuTheme.textSecondary)
+            } else {
+                Text("视频预览")
+                    .font(.system(size: 15, weight: .bold))
+                ZStack {
+                    Color.black.opacity(0.88)
+                    VStack(spacing: 6) {
+                        Image(systemName: "play.circle")
+                            .font(.system(size: 38))
+                            .foregroundColor(.white)
+                        Text("还没有生成视频")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white.opacity(0.9))
+                    }
+                }
+                .frame(height: 190)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .aijuCard(color: .white, radius: 16)
+    }
+}
+
+struct DemoVideoPlayerView: View {
+    let urlString: String
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        Group {
+            if let player = player {
+                VideoPlayer(player: player)
+            } else {
+                ZStack {
+                    Color.black
+                    Text("视频地址无效")
+                        .foregroundColor(.white.opacity(0.8))
+                        .font(.system(size: 12))
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            if player == nil, let url = URL(string: urlString) {
+                player = AVPlayer(url: url)
+            }
+        }
+        .onChange(of: urlString) { newValue in
+            if let url = URL(string: newValue) {
+                player = AVPlayer(url: url)
+            }
+        }
+    }
+}
