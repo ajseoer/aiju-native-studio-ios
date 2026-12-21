@@ -120,6 +120,8 @@ final class AijuVoiceApi {
             throw VoiceApiError("登录失败：服务器未返回登录凭证")
         }
         token = t
+        let user = r["user"] as? [String: Any]
+        defaults.set((user?["role"] as? String) == "admin", forKey: "aiju_is_admin")
     }
 
     func logout() async {
@@ -325,6 +327,65 @@ final class AijuVoiceApi {
         _ = try? await requestJSON("/api/user/data", method: "POST", body: [
             "data": ["aiju_cover_state": json], "deleted": [] as [Any]
         ], auth: true)
+    }
+
+    var isAdmin: Bool {
+        get { defaults.bool(forKey: "aiju_is_admin") }
+        set { defaults.set(newValue, forKey: "aiju_is_admin") }
+    }
+
+    func memberCenter() async throws -> [String: Any] {
+        try await requestJSON("/api/member/me", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func createPay(planCode: String, channel: String) async throws -> [String: Any] {
+        let r = try await requestJSON("/api/pay/create", method: "POST", body: [
+            "plan_code": planCode, "channel": channel, "ref": ""
+        ], auth: true)
+        if let ok = r["success"] as? Bool, !ok {
+            throw VoiceApiError(errorMessage(r, 200), 200)
+        }
+        return r
+    }
+
+    func payStatus(orderNo: String) async throws -> [String: Any] {
+        try await requestJSON("/api/pay/status", query: [
+            "order_no": orderNo, "t": String(Int(Date().timeIntervalSince1970 * 1000))
+        ], auth: true)
+    }
+
+    func adminModels() async throws -> [String: Any] {
+        try await requestJSON("/api/admin/models", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func fetchRuleLibrary(path: String) async throws -> [String: Any] {
+        try await requestJSON(path, query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func applyRule(path: String, rules: [[String: Any]]) async throws -> [String: Any] {
+        try await requestJSON(path, method: "POST", body: ["rules": rules], auth: true)
+    }
+
+    func promoStart(payload: [String: Any]) async throws -> String {
+        let r = try await requestJSON("/api/promo/llm/start", method: "POST", body: ["payload": payload], auth: true)
+        if let ok = r["success"] as? Bool, !ok {
+            throw VoiceApiError(errorMessage(r, 200), 200)
+        }
+        let jid = (r["job_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !jid.isEmpty else { throw VoiceApiError("服务器没有返回任务号") }
+        return jid
+    }
+
+    func promoStatus(jobId: String) async throws -> [String: Any] {
+        try await requestJSON("/api/promo/llm/status", query: ["job_id": jobId], auth: true)
+    }
+
+    func userDataGetKeys(_ keys: [String]) async throws -> [String: Any] {
+        try await requestJSON("/api/user/data", query: ["keys": keys.joined(separator: ","), "t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func userDataSave(data: [String: Any], deleted: [String] = []) async throws -> [String: Any] {
+        try await requestJSON("/api/user/data", method: "POST", body: ["data": data, "deleted": deleted], auth: true)
     }
 
     private func decodeSongs(_ raw: Any) -> [VoiceSong] {

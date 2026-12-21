@@ -134,6 +134,8 @@ struct FeatureScreenView: View {
             switch feature {
             case "项目管理":
                 ProjectsFeatureView(onBack: onBack, onNewProject: onNewProject, onProjectSelected: onHome)
+            case "API模型配置":
+                AdminModelsFeatureView(onBack: onBack)
             case "会员充值":
                 MemberFeatureView(onBack: onBack, onShowLogin: onShowLogin)
             case "开户代理":
@@ -797,102 +799,263 @@ struct MemberFeatureView: View {
     @EnvironmentObject var store: StudioStore
     let onBack: () -> Void
     let onShowLogin: () -> Void
-    @State private var selectedPlan = "月卡"
-    @State private var selectedTab = 1
+    @State private var selectedTab = 0
+    @State private var payPlan: [String: Any]?
+    @State private var payChannel = "alipay"
+    @State private var payOrder: [String: Any]?
+    @State private var payStatusText = ""
+    @State private var payError = ""
+    @State private var creating = false
+    @State private var pollTask: Task<Void, Never>?
 
-    private let plans: [(String, String, String)] = [
-        ("7 天体验", "¥0", "本地体验，适合先熟悉 Agent 创作"),
-        ("月卡", "¥39", "本地演示套餐"),
-        ("季卡", "¥99", "本地演示套餐"),
-        ("年卡", "¥299", "本地演示套餐")
-    ]
-    private let pointPacks: [(String, String, String)] = [
-        ("100 积分", "¥10", "适合轻度体验"),
-        ("500 积分", "¥45", "适合日常创作"),
-        ("1200 积分", "¥99", "适合高频生成")
-    ]
+    private func intVal(_ v: Any?) -> Int {
+        if let i = v as? Int { return i }
+        if let d = v as? Double { return Int(d) }
+        if let s = v as? String { return Int(s) ?? 0 }
+        return 0
+    }
+    private func boolVal(_ v: Any?) -> Bool {
+        if let b = v as? Bool { return b }
+        if let i = v as? Int { return i != 0 }
+        return false
+    }
+    private func money(_ cents: Int) -> String {
+        let y = Double(cents) / 100.0
+        if y == Double(Int(y)) { return "¥\(Int(y))" }
+        return "¥" + String(format: "%.2f", y).replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+    }
+    private func timeText(_ ts: Int64) -> String {
+        guard ts > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: ts > 1_000_000_000_000 ? Double(ts) / 1000 : Double(ts))
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date)
+    }
+    private func openURL(_ raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: s) { UIApplication.shared.open(url) }
+    }
+    private func closePay() {
+        pollTask?.cancel(); pollTask = nil
+        payPlan = nil; payOrder = nil; payError = ""; payStatusText = ""; creating = false
+    }
+    private func startPay(_ plan: [String: Any], channel: String) {
+        guard !creating else { return }
+        payPlan = plan; payChannel = channel; creating = true; payError = ""; payOrder = nil; payStatusText = "正在创建订单…"
+        let code = (plan["code"] as? String) ?? ""
+        Task { @MainActor in
+            do {
+                let r = try await store.voiceApi.createPay(planCode: code, channel: channel)
+                payOrder = r
+                creating = false
+                payStatusText = "等待支付…"
+                let url = (r["payment_url"] as? String) ?? ""
+                if !url.isEmpty { openURL(url) } else { payError = "未获取到支付地址"; payStatusText = "" }
+                let orderNo = (r["order_no"] as? String) ?? ""
+                if !orderNo.isEmpty { startPolling(orderNo) }
+            } catch {
+                creating = false
+                payError = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                payStatusText = "创建订单失败"
+            }
+        }
+    }
+    private func startPolling(_ orderNo: String) {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { break }
+                do {
+                    let st = try await store.voiceApi.payStatus(orderNo: orderNo)
+                    let order = st["order"] as? [String: Any] ?? [:]
+                    let status = (order["status"] as? String) ?? ""
+                    if status == "paid" {
+                        if let w = st["wallet"] as? [String: Any] { store.syncWallet(w) }
+                        payStatusText = "支付成功，积分已到账"
+                        payError = ""
+                        store.showToast("支付成功，积分已到账")
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        closePay()
+                        await store.refreshMemberCenter()
+                        break
+                    } else if status == "closed" {
+                        payStatusText = "订单已关闭，请重新获取支付"
+                        break
+                    } else {
+                        payStatusText = "等待支付…"
+                    }
+                } catch {
+                    payStatusText = "查询支付状态失败，稍后自动重试…"
+                }
+            }
+        }
+    }
+    private func manualCheck() {
+        guard let orderNo = payOrder?["order_no"] as? String, !orderNo.isEmpty else { return }
+        payStatusText = "正在查询支付结果…"
+        Task { @MainActor in
+            do {
+                let st = try await store.voiceApi.payStatus(orderNo: orderNo)
+                let order = st["order"] as? [String: Any] ?? [:]
+                let status = (order["status"] as? String) ?? ""
+                if status == "paid" {
+                    if let w = st["wallet"] as? [String: Any] { store.syncWallet(w) }
+                    payStatusText = "支付成功，积分已到账"
+                    store.showToast("支付成功，积分已到账")
+                    closePay()
+                    await store.refreshMemberCenter()
+                } else if status == "closed" { payStatusText = "订单已关闭，请重新获取支付" }
+                else { payStatusText = "等待支付…" }
+            } catch {
+                payStatusText = "查询支付状态失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("充值中心")
-                        .font(.system(size: 17, weight: .heavy))
-                    Text("App 内本地充值演示：积分与会员开通均在本地完成，不产生真实扣费。")
-                        .font(.system(size: 12))
-                        .foregroundColor(AijuTheme.textSecondary)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .aijuCard()
-
-                HStack(spacing: 8) {
-                    MemberMetricTileView(title: "🪙 积分余额", value: store.isMember ? "300" : "0", hint: "可用于生成")
-                    MemberMetricTileView(title: "👑 会员状态", value: store.isMember ? "体验会员" : "普通用户", hint: store.isMember ? "本地演示已开通" : "未开通")
-                }
-                HStack(spacing: 8) {
-                    MemberMetricTileView(title: "💳 积分获取", value: "按需", hint: "充值或开通会员获得")
-                    MemberMetricTileView(title: "🔥 消耗规则", value: "按次", hint: "生成内容按需消耗")
-                }
-
-                HStack(spacing: 8) {
-                    ChoiceChipView(label: "积分充值", selected: selectedTab == 0) { selectedTab = 0 }
-                    ChoiceChipView(label: "会员订阅", selected: selectedTab == 1) { selectedTab = 1 }
-                }
-
-                Text(selectedTab == 0 ? "积分充值 · 按需购买积分" : "会员订阅 · 开通会员权益")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AijuTheme.textSecondary)
-
-                let items = selectedTab == 0 ? pointPacks : plans
-                ForEach(items.indices, id: \.self) { planIndex in
-                    let plan = items[planIndex]
-                    let selected = selectedPlan == plan.0
-                    HStack {
+                if !store.isLoggedIn {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("充值中心").font(.system(size: 20, weight: .heavy))
+                        Text("登录后可查看真实积分余额、会员状态，并通过支付宝 / 微信在线充值，支付成功后积分自动到账。")
+                            .font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
+                        Button("先登录") { onShowLogin() }.buttonStyle(AijuPrimaryButtonStyle())
+                    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).aijuCard()
+                } else {
+                    let wallet = store.memberWallet
+                    let isAdmin = boolVal(wallet["is_admin"])
+                    let isFree = boolVal(wallet["is_free"])
+                    let credits = intVal(wallet["credits"])
+                    let memberName = ((wallet["member_name"] as? String) ?? "").isEmpty ? "普通用户" : (wallet["member_name"] as? String ?? "普通用户")
+                    let expireText = (wallet["member_expire_text"] as? String) ?? ""
+                    HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(plan.0)
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(AijuTheme.text)
-                            Text(plan.2)
-                                .font(.system(size: 11))
-                                .foregroundColor(AijuTheme.textSecondary)
+                            Text("充值中心").font(.system(size: 20, weight: .heavy))
+                            Text("支付宝 / 微信扫码充值，支付成功后积分自动到账。")
+                                .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
                         Spacer()
-                        Text(plan.1)
-                            .font(.system(size: 17, weight: .heavy))
-                            .foregroundColor(AijuTheme.primary)
+                        Button("刷新") { Task { await store.refreshMemberCenter() } }
+                            .font(.system(size: 11, weight: .bold))
+                            .buttonStyle(.plain)
                     }
-                    .padding(13)
-                    .background(selected ? AijuTheme.primarySoft.opacity(0.4) : AijuTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(selected ? AijuTheme.primary.opacity(0.45) : AijuTheme.line.opacity(0.5), lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectedPlan = plan.0 }
+                    HStack(spacing: 8) {
+                        MemberMetricTileView(title: "🪙 积分余额", value: isAdmin ? "无限" : "\(credits)", hint: isAdmin ? "管理员不扣积分" : "可用于生成")
+                        MemberMetricTileView(title: "👑 会员状态", value: isFree ? "免费使用" : memberName, hint: isFree ? "管理员已开启免积分" : (expireText.isEmpty ? "未开通会员" : "到期 \(expireText)"))
+                    }
+                    HStack(spacing: 8) {
+                        MemberMetricTileView(title: "💳 积分获取", value: "按需", hint: "充值或开通会员获得")
+                        MemberMetricTileView(title: "🔥 消耗规则", value: "按次", hint: "生图 3 / 视频 1.3 起/秒 / ASR 1")
+                    }
+                    HStack(spacing: 8) {
+                        ChoiceChipView(label: "积分充值", selected: selectedTab == 0) { selectedTab = 0 }
+                        ChoiceChipView(label: "会员订阅", selected: selectedTab == 1) { selectedTab = 1 }
+                    }
+                    Text("🔒 虎皮椒安全支付 · ⚡ 支付后自动到账 · 🧾 订单可查")
+                        .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                    let plans = store.memberPlans.filter { selectedTab == 0 ? intVal($0["days"]) == 0 : intVal($0["days"]) > 0 }
+                    ForEach(plans.indices, id: \.self) { idx in
+                        let p = plans[idx]
+                        let code = (p["code"] as? String) ?? ""
+                        let name = (p["name"] as? String) ?? ""
+                        let desc = (p["description"] as? String) ?? ""
+                        let days = intVal(p["days"])
+                        let price = intVal(p["price_cents"])
+                        let planCredits = intVal(p["credits"])
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(name).font(.system(size: 15, weight: .heavy)).foregroundColor(AijuTheme.text)
+                                Spacer()
+                                if code == "year" {
+                                    Text("推荐").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                                        .padding(.horizontal, 7).padding(.vertical, 2).background(AijuTheme.primary).clipShape(Capsule())
+                                }
+                            }
+                            if !desc.isEmpty { Text(desc).font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary) }
+                            HStack(alignment: .lastTextBaseline, spacing: 2) {
+                                Text(money(price)).font(.system(size: 21, weight: .heavy)).foregroundColor(AijuTheme.primary)
+                                Text(days > 0 ? " / \(days)天" : " / 一次").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                            }
+                            Text("✓ 到账 \(planCredits) 积分").font(.system(size: 12)).foregroundColor(AijuTheme.text)
+                            if days > 0 { Text("✓ \(days) 天会员权益").font(.system(size: 12)).foregroundColor(AijuTheme.text) }
+                            Button("立即充值") { startPay(p, channel: "alipay") }
+                                .buttonStyle(AijuPrimaryButtonStyle()).padding(.top, 3)
+                        }
+                        .padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard(radius: 16)
+                    }
+                    Text(selectedTab == 0 ? "积分可用于生图、配音、视频合成等按次消耗，不改变会员状态。" : "会员到期后恢复普通用户；已到账积分不受影响。")
+                        .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("积分流水").font(.system(size: 15, weight: .heavy))
+                        if store.memberLedger.isEmpty {
+                            Text("还没有积分流水。").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                        } else {
+                            ForEach(Array(store.memberLedger.prefix(40).enumerated()), id: \.offset) { _, item in
+                                let reason = (item["reason"] as? String) ?? "积分变动"
+                                let delta = intVal(item["delta"])
+                                let balance = intVal(item["balance"])
+                                let created = Int64(intVal(item["created_at"]))
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(reason).font(.system(size: 12)).foregroundColor(AijuTheme.text)
+                                        Text(timeText(created)).font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text((delta >= 0 ? "+" : "") + "\(delta)").font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(delta >= 0 ? Color(hex: "15803D") : AijuTheme.textSecondary)
+                                    Text("余 \(balance)").font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
+                                }
+                                .padding(.vertical, 5)
+                            }
+                        }
+                    }.padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard()
+                    Text("成本价积分：生图 3/张 · 视频 1.3–5.4/秒 · 配音 1/25 字（约 10 积分/分钟） · ASR 1/次 · 文案/剧本 1–4/次 · 复刻拆解 1/次 + 分镜 2/次 · 视频剪辑/修复 1/次 · AI 翻唱 8/次。")
+                        .font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
                 }
-
-                if !store.isLoggedIn {
-                    Button("先登录") { onShowLogin() }
-                        .buttonStyle(AijuOutlineButtonStyle())
-                }
-
-                Button(store.isMember ? "已开通本地体验会员" : "开通「\(selectedPlan)」本地体验会员") {
-                    store.activateLocalMembership()
-                }
-                .buttonStyle(AijuPrimaryButtonStyle())
-                .disabled(!store.isLoggedIn || store.isMember)
-                .opacity(store.isLoggedIn && !store.isMember ? 1 : 0.45)
-
-                Text("本地体验会员仅在 App 内演示权限，不产生真实扣费。")
-                    .font(.system(size: 11))
-                    .foregroundColor(AijuTheme.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
             }
             .padding(12)
         }
         .background(AijuTheme.bg)
+        .task { await store.refreshMemberCenter() }
+        .sheet(isPresented: Binding(get: { payPlan != nil }, set: { if !$0 { closePay() } })) {
+            if let plan = payPlan {
+                let name = (plan["name"] as? String) ?? ""
+                let days = intVal(plan["days"])
+                let planCredits = intVal(plan["credits"])
+                let orderNo = (payOrder?["order_no"] as? String) ?? ""
+                let amount = intVal(payOrder?["amount_cents"] ?? plan["price_cents"])
+                let payUrl = (payOrder?["payment_url"] as? String) ?? ""
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("充值 · \(name)").font(.system(size: 19, weight: .heavy))
+                        Text("\(planCredits) 积分" + (days > 0 ? " · \(days) 天会员" : "") + " · 应付 \(money(amount))")
+                            .font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
+                        HStack(spacing: 8) {
+                            ChoiceChipView(label: "支付宝", selected: payChannel == "alipay") { payChannel = "alipay"; startPay(plan, channel: "alipay") }
+                            ChoiceChipView(label: "微信支付", selected: payChannel == "wechat") { payChannel = "wechat"; startPay(plan, channel: "wechat") }
+                        }
+                        if !orderNo.isEmpty {
+                            Text("订单号 \(orderNo) · \(money(amount))").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                        }
+                        if creating { ProgressView().tint(AijuTheme.primary) }
+                        if !payError.isEmpty { Text("创建订单失败：\(payError)").font(.system(size: 12)).foregroundColor(Color(hex: "B42318")) }
+                        if !payStatusText.isEmpty && payError.isEmpty {
+                            Text(payStatusText).font(.system(size: 12)).foregroundColor(payStatusText.contains("成功") ? Color(hex: "15803D") : AijuTheme.textSecondary)
+                        }
+                        if !payUrl.isEmpty && !creating {
+                            Button("打开支付页面") { openURL(payUrl) }.buttonStyle(AijuPrimaryButtonStyle())
+                            Button("我已完成支付") { manualCheck() }.buttonStyle(AijuOutlineButtonStyle())
+                            Button("重新获取支付") { startPay(plan, channel: payChannel) }.buttonStyle(AijuOutlineButtonStyle())
+                        }
+                        Text("支付成功后积分会自动到账；若未到账，请点击「我已完成支付」。")
+                            .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                        Button("关闭") { closePay() }.buttonStyle(AijuOutlineButtonStyle())
+                    }.padding(20)
+                }
+            }
+        }
     }
 }
 

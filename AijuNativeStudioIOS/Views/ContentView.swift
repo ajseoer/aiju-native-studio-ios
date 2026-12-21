@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
@@ -88,26 +89,44 @@ struct ContentView: View {
                                 }
                             )
 
-                            StepTabsCardView(
-                                selectedTab: $selectedTab,
-                                loggedIn: store.isLoggedIn,
-                                onNewProject: { showNewProject = true },
-                                onUploadScript: { showFileImporter = true }
-                            )
-
-                            if selectedTab == 0 {
-                                ConversationCardView(
-                                    prompt: $prompt,
-                                    selectedStyle: $selectedStyle,
-                                    totalSeconds: $totalSeconds
-                                )
-                                CreationStudioCardView()
-                            } else if selectedTab == 1 {
-                                CharactersTabView()
-                            } else if selectedTab == 2 {
-                                StoryboardTabView()
+                            if store.currentProject == nil {
+                                VStack(spacing: 8) {
+                                    Text("暂无项目")
+                                        .font(.system(size: 17, weight: .heavy))
+                                        .foregroundColor(AijuTheme.text)
+                                    Text("新建任务并保存后，剧本、分镜和成片会显示在这里。")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(AijuTheme.textSecondary)
+                                        .multilineTextAlignment(.center)
+                                    Button("＋ 新建项目") { showNewProject = true }
+                                        .buttonStyle(AijuPrimaryButtonStyle())
+                                        .disabled(!store.isLoggedIn)
+                                        .opacity(store.isLoggedIn ? 1 : 0.45)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 60)
                             } else {
-                                VideoTabView()
+                                StepTabsCardView(
+                                    selectedTab: $selectedTab,
+                                    loggedIn: store.isLoggedIn,
+                                    onNewProject: { showNewProject = true },
+                                    onUploadScript: { showFileImporter = true }
+                                )
+
+                                if selectedTab == 0 {
+                                    ConversationCardView(
+                                        prompt: $prompt,
+                                        selectedStyle: $selectedStyle,
+                                        totalSeconds: $totalSeconds
+                                    )
+                                    CreationStudioCardView()
+                                } else if selectedTab == 1 {
+                                    CharactersTabView()
+                                } else if selectedTab == 2 {
+                                    StoryboardTabView()
+                                } else {
+                                    VideoTabView()
+                                }
                             }
                         }
                         .padding(.horizontal, 12)
@@ -136,6 +155,12 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
+        .task {
+            while !Task.isCancelled {
+                await store.pollWebUpdate()
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
         .sheet(isPresented: $showLogin) {
             LoginSheetView()
                 .environmentObject(store)
@@ -196,6 +221,7 @@ struct ContentView: View {
 }
 
 struct BrandHeaderView: View {
+    @EnvironmentObject var store: StudioStore
     let loggedIn: Bool
     let onHome: () -> Void
     let onAccount: () -> Void
@@ -226,6 +252,24 @@ struct BrandHeaderView: View {
                     .background(Color(hex: "FFF1E6"))
                     .overlay(Capsule().stroke(Color(hex: "FFD7BC"), lineWidth: 1))
                     .clipShape(Capsule())
+                if !store.updateLabel.isEmpty {
+                    Button {
+                        if let url = URL(string: "https://ainiseo.com/aiju/studio/app") {
+                            UIApplication.shared.open(url)
+                        }
+                        store.acceptWebUpdate()
+                    } label: {
+                        Text(store.updateLabel)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(Color(hex: "B42318"))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color(hex: "FFE4E6"))
+                            .overlay(Capsule().stroke(Color(hex: "FCA5A5"), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 Spacer()
             }
 
@@ -270,13 +314,22 @@ struct BrandHeaderView: View {
             }
 
             HStack(spacing: 0) {
-                ForEach(["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"], id: \.self) { label in
+                let navItems: [String] = store.isAdmin
+                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
+                    : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
+                ForEach(navItems, id: \.self) { label in
                     Button(action: { onQuickAction(label) }) {
-                        Text(label)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(AijuTheme.text)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                        HStack(spacing: 2) {
+                            Text(label)
+                            if label == "AI视频工坊" {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                        }
+                        .font(.system(size: store.isAdmin ? 10 : 11, weight: .medium))
+                        .foregroundColor(AijuTheme.text)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                     }
                     .buttonStyle(.plain)
                 }
@@ -341,30 +394,32 @@ struct ProjectControlCardView: View {
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 8) {
-                Button("保存") {
-                    store.saveCurrentProject()
-                }
-                .buttonStyle(AijuPrimaryButtonStyle())
-                .opacity(store.isLoggedIn ? 1 : 0.45)
-                .disabled(!store.isLoggedIn)
+            if store.currentProject != nil {
+                HStack(spacing: 8) {
+                    Button("保存") {
+                        store.saveCurrentProject()
+                    }
+                    .buttonStyle(AijuPrimaryButtonStyle())
+                    .opacity(store.isLoggedIn ? 1 : 0.45)
+                    .disabled(!store.isLoggedIn)
 
-                Button("剧本检查") {
-                    onCheckScript()
-                }
-                .buttonStyle(AijuOutlineButtonStyle())
+                    Button("剧本检查") {
+                        onCheckScript()
+                    }
+                    .buttonStyle(AijuOutlineButtonStyle())
 
-                Button(action: onDeleteProject) {
-                    Text("删除")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Color(hex: "B3261E"))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(AijuTheme.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button(action: onDeleteProject) {
+                        Text("删除")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(Color(hex: "B3261E"))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(AijuTheme.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(10)

@@ -6,7 +6,13 @@ final class StudioStore: ObservableObject {
     @Published var projects: [StudioProject] = []
     @Published var selectedProjectID: String?
     @Published var isLoggedIn: Bool = false
+    @Published var isAdmin: Bool = false
     @Published var isMember: Bool = false
+    @Published var memberWallet: [String: Any] = [:]
+    @Published var memberPlans: [[String: Any]] = []
+    @Published var memberLedger: [[String: Any]] = []
+    @Published var memberLoading: Bool = false
+    @Published var updateLabel: String = ""
     @Published var agentMessages: [AgentMessage] = []
     @Published var isStreaming: Bool = false
     @Published var toast: String?
@@ -24,16 +30,14 @@ final class StudioStore: ObservableObject {
 
     init() {
         isLoggedIn = voiceApi.hasToken
+        isAdmin = voiceApi.isAdmin
         isMember = defaults.bool(forKey: "aiju_ios_member")
         loadProjects()
-        ensureAgentGreeting()
     }
 
     var currentProject: StudioProject? {
-        if let id = selectedProjectID, let p = projects.first(where: { $0.id == id }) {
-            return p
-        }
-        return projects.first(where: { $0.isDemo }) ?? projects.first
+        guard let id = selectedProjectID else { return nil }
+        return projects.first(where: { $0.id == id })
     }
 
     var currentProjectBindingID: String {
@@ -51,16 +55,10 @@ final class StudioStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([StudioProject].self, from: data) {
             loaded = decoded
         }
-        if !loaded.contains(where: { $0.isDemo }) {
-            loaded.insert(DemoData.demoProject(), at: 0)
-        }
+        loaded.removeAll(where: { $0.isDemo })
         projects = loaded
-        let saved = defaults.string(forKey: selectedKey)
-        if let saved = saved, loaded.contains(where: { $0.id == saved }) {
-            selectedProjectID = saved
-        } else {
-            selectedProjectID = loaded.first(where: { $0.isDemo })?.id ?? loaded.first?.id
-        }
+        selectedProjectID = nil
+        defaults.removeObject(forKey: selectedKey)
         saveProjects()
     }
 
@@ -92,7 +90,9 @@ final class StudioStore: ObservableObject {
         do {
             try await voiceApi.login(username: username, password: password)
             isLoggedIn = true
+            isAdmin = voiceApi.isAdmin
             defaults.set(true, forKey: "aiju_ios_logged_in")
+            await refreshMemberCenter()
             showToast("已登录，已连接爱剧AI账号")
             return true
         } catch {
@@ -104,19 +104,61 @@ final class StudioStore: ObservableObject {
 
     func logout() {
         isLoggedIn = false
+        isAdmin = false
+        memberWallet = [:]
+        memberPlans = []
+        memberLedger = []
         defaults.set(false, forKey: "aiju_ios_logged_in")
         Task { await voiceApi.logout() }
         showToast("已退出登录，返回游客只读模式")
     }
 
-    func activateLocalMembership() {
-        guard isLoggedIn else {
-            showToast("游客模式：请先登录")
-            return
+    private func applyWallet(_ wallet: [String: Any]) {
+        let expire = (wallet["member_expire"] as? Int) ?? Int((wallet["member_expire"] as? Double) ?? 0)
+        let active = (wallet["is_admin"] as? Bool == true) || (wallet["is_free"] as? Bool == true) || Int(Date().timeIntervalSince1970) < expire
+        isMember = active
+        defaults.set(active, forKey: "aiju_ios_member")
+    }
+
+    func refreshMemberCenter() async {
+        guard isLoggedIn else { return }
+        memberLoading = true
+        defer { memberLoading = false }
+        do {
+            let r = try await voiceApi.memberCenter()
+            if let w = r["wallet"] as? [String: Any] {
+                memberWallet = w
+                applyWallet(w)
+            }
+            memberPlans = (r["plans"] as? [[String: Any]]) ?? []
+            memberLedger = (r["ledger"] as? [[String: Any]]) ?? []
+        } catch {
+            showToast("会员信息加载失败：\(error.localizedDescription)")
         }
-        isMember = true
-        defaults.set(true, forKey: "aiju_ios_member")
-        showToast("已开通本地体验会员（仅 App 内演示，不产生扣费）")
+    }
+
+    func syncWallet(_ wallet: [String: Any]) {
+        memberWallet = wallet
+        applyWallet(wallet)
+    }
+
+    func pollWebUpdate() async {
+        guard let url = URL(string: "https://ainiseo.com/api/version?t=\(Int(Date().timeIntervalSince1970 * 1000))") else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let ver = obj["version"] as? String, !ver.isEmpty else { return }
+            let key = "aiju_ios_last_web_version"
+            if let last = defaults.string(forKey: key), !last.isEmpty {
+                if last != ver { updateLabel = "网页端有更新" }
+            } else {
+                defaults.set(ver, forKey: key)
+            }
+        } catch {}
+    }
+
+    func acceptWebUpdate() {
+        updateLabel = ""
     }
 
     func selectProject(_ id: String) {
@@ -141,8 +183,9 @@ final class StudioStore: ObservableObject {
             characters: [],
             shots: []
         )
-        projects.insert(project, at: projects.contains(where: { $0.isDemo }) ? 1 : 0)
+        projects.insert(project, at: 0)
         if select { selectedProjectID = id }
+        ensureAgentGreeting()
         saveProjects()
         return id
     }
@@ -159,7 +202,7 @@ final class StudioStore: ObservableObject {
         }
         projects.removeAll(where: { $0.id == id })
         if selectedProjectID == id {
-            selectedProjectID = projects.first(where: { $0.isDemo })?.id ?? projects.first?.id
+            selectedProjectID = nil
         }
         saveProjects()
         showToast("已删除项目：\(project.name)")
