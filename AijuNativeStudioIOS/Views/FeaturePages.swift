@@ -185,6 +185,7 @@ private struct DirProjectItem: Identifiable {
     var modeLabel: String = ""
     var ratio: String = "9:16"
     var seconds: Int = 0
+    var isCloud: Bool = false
 }
 
 private struct DirGroupItem: Identifiable {
@@ -306,6 +307,9 @@ struct ProjectsFeatureView: View {
         .background(AijuTheme.bg)
         .onAppear { reload() }
         .onChange(of: store.projects) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await loadCloud() }
+        }
         .alert("删除项目", isPresented: Binding(
             get: { pendingDelete != nil },
             set: { if !$0 { pendingDelete = nil } }
@@ -339,7 +343,8 @@ struct ProjectsFeatureView: View {
         .sheet(item: $preview) { item in
             DirPreviewSheet(item: item, onToast: { showToast($0) })
         }
-        .task { await loadCloud() }
+        .refreshable { await loadCloud() }
+        .task(id: store.isLoggedIn) { await loadCloud() }
         .overlay(alignment: .bottom) {
             if let t = toastText {
                 Text(t)
@@ -598,85 +603,236 @@ struct ProjectsFeatureView: View {
         }
         return ""
     }
+    private func optInt(_ o: [String: Any], _ keys: String...) -> Int {
+        for k in keys {
+            if let v = o[k] as? Int { return v }
+            if let v = o[k] as? Double { return Int(v) }
+            if let v = o[k] as? NSNumber { return v.intValue }
+            if let v = o[k] as? String, let n = Int(v) { return n }
+        }
+        return 0
+    }
     private func optTime(_ o: [String: Any]) -> Int64 {
         for k in ["updated", "created", "ts", "time", "updatedAt", "createdAt"] {
             if let v = o[k] as? Double { return v > 1_000_000_000_000 ? Int64(v) : Int64(v * 1000) }
             if let v = o[k] as? Int64 { return v > 1_000_000_000_000 ? v : v * 1000 }
             if let v = o[k] as? Int { return v > 1_000_000_000 ? Int64(v) : Int64(v) * 1000 }
+            if let v = o[k] as? NSNumber { let d = v.doubleValue; return d > 1_000_000_000_000 ? Int64(d) : Int64(d * 1000) }
+            if let v = o[k] as? String, let d = Double(v) { return d > 1_000_000_000_000 ? Int64(d) : Int64(d * 1000) }
         }
         return Int64(Date().timeIntervalSince1970 * 1000)
+    }
+    private func cloudName(_ o: [String: Any], fallback: String) -> String {
+        let generic: Set<String> = ["短剧", "未命名项目", "短剧 Agent 项目", "新建项目", "无标题", "未命名短剧", "新短剧"]
+        let stored = optStr(o, "display_name")
+        if !stored.isEmpty && !generic.contains(stored) { return stored }
+        let direct = optStr(o, "name", "title")
+        if !direct.isEmpty && !generic.contains(direct) { return direct }
+        let story = (o["story"] as? [String: Any]) ?? [:]
+        let storyTitle = optStr(story, "title")
+        if !storyTitle.isEmpty && !generic.contains(storyTitle) { return storyTitle }
+        let text = [optStr(story, "story"), optStr((o["plan"] as? [String: Any]) ?? [:], "title")].filter { !$0.isEmpty }.joined(separator: "\n")
+        if let r = text.range(of: "《([^》]{1,40})》", options: .regularExpression) {
+            let hit = String(text[r]).dropFirst().dropLast()
+            if !hit.isEmpty { return String(hit) }
+        }
+        let product = optStr((o["merchant"] as? [String: Any]) ?? [:], "product", "name")
+        if !product.isEmpty { return product }
+        if !direct.isEmpty { return direct }
+        if !stored.isEmpty { return stored }
+        return fallback
     }
     private func cloudMedia(_ kind: String, _ o: [String: Any]) -> String {
         let prod = (o["prod"] as? [String: Any]) ?? [:]
         let v = (prod["video"] as? [String: Any]) ?? [:]
-        let raw: String
+        var raw = ""
         if kind == "cover" {
-            raw = optStr(o, "url", "audio_url") + (optStr(v, "url", "remote"))
+            raw = optStr(o, "url", "audio_url", "video_url")
+            if raw.isEmpty { raw = optStr(v, "url", "remote") }
         } else {
-            raw = optStr(v, "url", "remote") + optStr(o, "video_url", "output_url")
+            raw = optStr(o, "video_url", "videoUrl", "url", "output_url")
+            if raw.isEmpty { raw = optStr(v, "url", "remote") }
         }
-        if raw.hasPrefix("http") { return raw }
+        if raw.isEmpty { return "" }
         return resolveUrl(raw)
+    }
+    private func merchantHasRealWork(_ o: [String: Any]) -> Bool {
+        let m = (o["merchant"] as? [String: Any]) ?? [:]
+        let cf = (m["cf"] as? [String: Any]) ?? [:]
+        if let refs = o["refs"] as? [[String: Any]], refs.contains(where: { !optStr($0, "url", "path").isEmpty }) { return true }
+        let prod = (o["prod"] as? [String: Any]) ?? [:]
+        let v = (prod["video"] as? [String: Any]) ?? [:]
+        if !optStr(v, "url", "remote").isEmpty { return true }
+        if let segs = o["segments"] as? [Any], !segs.isEmpty { return true }
+        if let segs = cf["segments"] as? [Any], !segs.isEmpty { return true }
+        if let sp = cf["selling_points"] as? [Any], !sp.isEmpty { return true }
+        if let sp = m["selling_points"] as? [Any], !sp.isEmpty { return true }
+        if !optStr(o, "pitch", "script").isEmpty || !optStr(cf, "script").isEmpty { return true }
+        if let story = o["story"] as? [String: Any], !optStr(story, "story", "title").isEmpty { return true }
+        for k in ["name", "product", "points", "category", "shop_name", "brand_name", "offer", "audience", "notes", "summary"] {
+            if !optStr(m, k).isEmpty { return true }
+        }
+        return false
+    }
+    private func isQuickDeleted(_ kind: String, _ id: String, _ map: [String: Any]) -> Bool {
+        if id.isEmpty { return false }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let epoch: Int64 = 1796663000000
+        func ts(_ v: Any?) -> Int64 {
+            if let d = v as? Double { return Int64(d) }
+            if let i = v as? Int { return Int64(i) }
+            if let n = v as? NSNumber { return n.int64Value }
+            if let s = v as? String { return Int64(s) ?? 0 }
+            return 0
+        }
+        let t = ts(map["\(kind):\(id)"] ?? map[id])
+        if t <= 0 { return false }
+        if t < epoch || t > now + 86400000 { return false }
+        return true
+    }
+    private func parseDeletedIds(_ raw: Any?) -> Set<String> {
+        var arr: [Any] = []
+        if let s = raw as? String, let d = s.data(using: .utf8), let a = try? JSONSerialization.jsonObject(with: d) as? [Any] { arr = a }
+        else if let a = raw as? [Any] { arr = a }
+        var out: Set<String> = []
+        for x in arr {
+            if let s = x as? String, !s.isEmpty { out.insert(s) }
+            else if let o = x as? [String: Any] { let id = optStr(o, "id"); if !id.isEmpty { out.insert(id) } }
+        }
+        return out
     }
 
     @MainActor
     private func loadCloud() async {
         guard store.isLoggedIn else { return }
         do {
-            let r = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs", "aiju_video_replica_projects", "aiju_video_replica_state"])
+            let keys = ["aiju_quick_jobs", "aiju_video_replica_projects", "aiju_video_replica_state", "aiju_deleted_projects", "aiju_video_replica_deleted"]
+            let r = try await store.voiceApi.userDataGetKeys(keys)
             let data = (r["data"] as? [String: Any]) ?? [:]
             let quick = parseObject(data["aiju_quick_jobs"])
+            let deletedMap = parseObject(data["aiju_deleted_projects"])
             var out: [String: [DirProjectItem]] = [:]
+            var supersededLong = Set<String>()
+            for o in parseArray(quick["long"]) {
+                let rep = optStr(o, "replaces")
+                if !rep.isEmpty { supersededLong.insert(rep) }
+            }
             for kind in ["cover", "i2v", "edit", "long", "merchant"] {
                 for o in parseArray(quick[kind]) {
-                    let id = optStr(o, "id")
-                    if id.isEmpty { continue }
+                    var id = optStr(o, "id")
+                    let media = cloudMedia(kind, o)
+                    if id.isEmpty { id = "cloud_\(kind)_\(media.hashValue)" }
+                    if kind == "long" && supersededLong.contains(id) { continue }
+                    if isQuickDeleted(kind, id, deletedMap) { continue }
+                    if kind == "merchant" {
+                        let declared = optStr(o, "kind")
+                        if declared.isEmpty || declared == "merchant" {
+                            if !merchantHasRealWork(o) { continue }
+                        }
+                    }
                     let repair = kind == "edit" && optStr(o, "mode") == "repair"
                     let story = (o["story"] as? [String: Any]) ?? [:]
-                    let name = optStr(o, "display_name", "name", "title")
-                    let finalName = name.isEmpty ? (optStr(story, "title").isEmpty ? (repair ? "视频修复" : "未命名项目") : optStr(story, "title")) : name
-                    let media = cloudMedia(kind, o)
+                    let name = cloudName(o, fallback: repair ? "视频修复" : "未命名项目")
                     let prod = (o["prod"] as? [String: Any]) ?? [:]
-                    let state = optStr(o, "status", "state")
+                    let state = optStr(o, "status", "state").lowercased()
+                    let jobStatus = optStr((prod["job"] as? [String: Any]) ?? [:], "status").lowercased()
                     let statusText: String
                     let tone: String
                     if kind == "i2v" {
-                        if state == "running" { statusText = "生成中"; tone = "run" }
-                        else if state == "failed" { statusText = "生成失败"; tone = "fail" }
-                        else if state == "done" && !media.isEmpty { statusText = "已生成"; tone = "ok" }
-                        else { statusText = "已停止"; tone = "wait" }
+                        if state == "running" || state == "generating" { statusText = "生成中"; tone = "run" }
+                        else if state == "failed" || state == "error" { statusText = "生成失败"; tone = "fail" }
+                        else if media.isEmpty { statusText = "已停止"; tone = "wait" }
+                        else { statusText = "已生成"; tone = "ok" }
                     } else if kind == "edit" {
                         statusText = repair ? "已修复" : "已剪辑"; tone = "ok"
                     } else if kind == "cover" {
                         statusText = "已生成"; tone = "ok"
                     } else {
-                        statusText = !media.isEmpty ? "已出片" : "已保存"; tone = "ok"
+                        if !media.isEmpty { statusText = "已出片"; tone = "ok" }
+                        else if jobStatus == "running" || state == "running" || state == "generating" { statusText = "生成中"; tone = "run" }
+                        else if jobStatus == "failed" || state == "failed" || state == "error" { statusText = "生成失败"; tone = "fail" }
+                        else { statusText = "已保存"; tone = "wait" }
                     }
-                    let seconds = (o["seconds"] as? Int) ?? (o["total_seconds"] as? Int) ?? (o["duration"] as? Int) ?? 0
+                    var seconds = optInt(o, "seconds", "total_seconds", "duration")
+                    if kind == "long" && seconds <= 0 {
+                        if let plan = o["plan"] as? [String: Any], let segs = plan["segments"] as? [Any], !segs.isEmpty { seconds = segs.count * 45 }
+                        else if let segs = o["segments"] as? [Any], !segs.isEmpty { seconds = segs.count * 45 }
+                    }
+                    let detail: String
+                    if kind == "cover" { detail = modeLabel(optStr(o, "mode")) }
+                    else if kind == "edit" { detail = optStr(o, "mode") == "repair" ? "视频修复" : "视频剪辑" }
+                    else if seconds > 0 { detail = "\(seconds) 秒" }
+                    else { detail = "" }
                     let item = DirProjectItem(
-                        id: id, kind: kind, name: finalName, status: statusText, tone: tone,
-                        detail: kind == "edit" ? (repair ? "视频修复" : "视频剪辑") : (seconds > 0 ? "\(seconds) 秒" : (optStr(o, "mode") == "" ? "" : optStr(o, "mode"))),
+                        id: id, kind: kind, name: name, status: statusText, tone: tone, detail: detail,
                         mediaUrl: media, isVideo: kind != "cover" || media.lowercased().hasSuffix(".mp4"),
                         updated: optTime(o),
                         canEdit: kind == "cover" ? false : true,
                         canDelete: true,
                         modeLabel: optStr(o, "mode"),
                         ratio: optStr(o, "ratio").isEmpty ? "9:16" : optStr(o, "ratio"),
-                        seconds: seconds
+                        seconds: seconds,
+                        isCloud: true
                     )
                     out[kind, default: []].append(item)
                 }
             }
-            for o in parseArray(data["aiju_video_replica_projects"]) {
+            let danceDeleted = parseDeletedIds(data["aiju_video_replica_deleted"])
+            var danceById: [String: [String: Any]] = [:]
+            var danceOrder: [String] = []
+            func danceScore(_ o: [String: Any]) -> Double {
+                let prod = (o["prod"] as? [String: Any]) ?? [:]
+                let v = (prod["video"] as? [String: Any]) ?? [:]
+                let hasVideo = !optStr(v, "url", "remote").isEmpty
+                return (hasVideo ? 1e15 : 0) + Double(optTime(o))
+            }
+            func addDance(_ o: [String: Any]) {
                 let id = optStr(o, "id")
-                if id.isEmpty { continue }
-                let video = optStr(o, "video_url", "videoUrl")
-                out["dance", default: []].append(DirProjectItem(
-                    id: id, kind: "dance", name: optStr(o, "name").isEmpty ? "视频复刻" : optStr(o, "name"),
-                    status: video.isEmpty ? "待拆解" : "已出片", tone: video.isEmpty ? "wait" : "ok",
-                    detail: "视频复刻", mediaUrl: video.isEmpty ? "" : resolveUrl(video), isVideo: !video.isEmpty,
-                    updated: optTime(o), canEdit: false, canDelete: true
-                ))
+                if id.isEmpty || danceDeleted.contains(id) { return }
+                if let existing = danceById[id] {
+                    if danceScore(o) > danceScore(existing) { danceById[id] = o }
+                } else {
+                    danceById[id] = o
+                    danceOrder.append(id)
+                }
+            }
+            for o in parseArray(data["aiju_video_replica_projects"]) { addDance(o) }
+            let stateObj = parseObject(data["aiju_video_replica_state"])
+            if !stateObj.isEmpty { addDance(stateObj) }
+            for id in danceOrder {
+                guard let o = danceById[id] else { continue }
+                let prod = (o["prod"] as? [String: Any]) ?? [:]
+                let v = (prod["video"] as? [String: Any]) ?? [:]
+                let mediaRaw = optStr(v, "url", "remote")
+                let media = mediaRaw.isEmpty ? "" : resolveUrl(mediaRaw)
+                let source = (o["source"] as? [String: Any]) ?? [:]
+                let sourceReady = !optStr(source, "url", "name").isEmpty
+                let segs = (o["segments"] as? [Any]) ?? []
+                if !sourceReady && segs.isEmpty && media.isEmpty { continue }
+                let job = (prod["job"] as? [String: Any]) ?? [:]
+                let jobStatus = optStr(job, "status").lowercased()
+                let statusText: String
+                let tone: String
+                if !media.isEmpty { statusText = "已出片"; tone = "ok" }
+                else if jobStatus == "running" { statusText = "生成中"; tone = "run" }
+                else if !segs.isEmpty { statusText = "参考资料"; tone = "wait" }
+                else { statusText = "待拆解"; tone = "wait" }
+                var sec = 0
+                for s in segs {
+                    if let so = s as? [String: Any] { sec += optInt(so, "seconds") }
+                }
+                if sec <= 0 {
+                    if let d = source["seconds"] as? Double { sec = Int(d.rounded()) }
+                    else { sec = optInt(source, "seconds") }
+                }
+                let item = DirProjectItem(
+                    id: id, kind: "dance", name: cloudName(o, fallback: "视频复刻"), status: statusText, tone: tone,
+                    detail: sec > 0 ? "\(sec) 秒" : "视频复刻",
+                    mediaUrl: media, isVideo: !media.isEmpty,
+                    updated: optTime(o), canEdit: false, canDelete: true,
+                    seconds: sec, isCloud: true
+                )
+                out["dance", default: []].append(item)
             }
             cloudItems = out
             reload()
@@ -687,6 +843,41 @@ struct ProjectsFeatureView: View {
         guard store.isLoggedIn else { return }
         let kind = item.kind
         do {
+            if kind == "dance" {
+                let got = try await store.voiceApi.userDataGetKeys(["aiju_video_replica_projects", "aiju_video_replica_state", "aiju_video_replica_deleted"])
+                let data = (got["data"] as? [String: Any]) ?? [:]
+                let projects = parseArray(data["aiju_video_replica_projects"]).filter { optStr($0, "id") != item.id }
+                var deletedList: [Any] = []
+                if let raw = data["aiju_video_replica_deleted"] as? String,
+                   let d = raw.data(using: .utf8), let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] { deletedList = arr }
+                else if let arr = data["aiju_video_replica_deleted"] as? [Any] { deletedList = arr }
+                deletedList = deletedList.filter { x in
+                    if let s = x as? String { return s != item.id }
+                    if let o = x as? [String: Any] { return optStr(o, "id") != item.id }
+                    return true
+                }
+                deletedList.insert(["id": item.id, "at": Int(Date().timeIntervalSince1970 * 1000)], at: 0)
+                if deletedList.count > 200 { deletedList = Array(deletedList.prefix(200)) }
+                var payload: [String: Any] = [:]
+                if let d = try? JSONSerialization.data(withJSONObject: projects), let s = String(data: d, encoding: .utf8) {
+                    payload["aiju_video_replica_projects"] = s
+                }
+                if let d = try? JSONSerialization.data(withJSONObject: deletedList), let s = String(data: d, encoding: .utf8) {
+                    payload["aiju_video_replica_deleted"] = s
+                }
+                let state = parseObject(data["aiju_video_replica_state"])
+                if optStr(state, "id") == item.id {
+                    if let first = projects.first, let d = try? JSONSerialization.data(withJSONObject: first), let s = String(data: d, encoding: .utf8) {
+                        payload["aiju_video_replica_state"] = s
+                    } else {
+                        payload["aiju_video_replica_state"] = "null"
+                    }
+                }
+                _ = try? await store.voiceApi.userDataSave(data: payload)
+                _ = try? await store.voiceApi.deleteProjectFiles(kind: kind, projectId: item.id)
+                await loadCloud()
+                return
+            }
             let got = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs", "aiju_deleted_projects"])
             let data = (got["data"] as? [String: Any]) ?? [:]
             var deleted = parseObject(data["aiju_deleted_projects"])
@@ -694,7 +885,10 @@ struct ProjectsFeatureView: View {
             var quick = parseObject(data["aiju_quick_jobs"])
             let arr = parseArray(quick[kind])
             quick[kind] = arr.filter { optStr($0, "id") != item.id }
-            var payload: [String: Any] = ["aiju_deleted_projects": deleted]
+            var payload: [String: Any] = [:]
+            if let d = try? JSONSerialization.data(withJSONObject: deleted), let s = String(data: d, encoding: .utf8) {
+                payload["aiju_deleted_projects"] = s
+            }
             if let d = try? JSONSerialization.data(withJSONObject: quick), let s = String(data: d, encoding: .utf8) {
                 payload["aiju_quick_jobs"] = s
             }
@@ -704,7 +898,53 @@ struct ProjectsFeatureView: View {
         } catch {}
     }
 
+    private func renameCloudQuickItem(_ item: DirProjectItem, _ clean: String) {
+        Task { @MainActor in
+            guard store.isLoggedIn else { return }
+            do {
+                let got = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs"])
+                let data = (got["data"] as? [String: Any]) ?? [:]
+                var quick = parseObject(data["aiju_quick_jobs"])
+                var arr = parseArray(quick[item.kind])
+                var changed = false
+                for i in arr.indices {
+                    if optStr(arr[i], "id") == item.id {
+                        arr[i]["name"] = clean
+                        arr[i]["display_name"] = clean
+                        arr[i]["nameLocked"] = true
+                        arr[i]["updated"] = Int(Date().timeIntervalSince1970 * 1000)
+                        if var story = arr[i]["story"] as? [String: Any] {
+                            story["title"] = clean
+                            arr[i]["story"] = story
+                        }
+                        if var plan = arr[i]["plan"] as? [String: Any] {
+                            plan["title"] = clean
+                            arr[i]["plan"] = plan
+                        }
+                        changed = true
+                    }
+                }
+                guard changed else { return }
+                quick[item.kind] = arr
+                if let d = try? JSONSerialization.data(withJSONObject: quick), let s = String(data: d, encoding: .utf8) {
+                    _ = try? await store.voiceApi.userDataSave(data: ["aiju_quick_jobs": s])
+                }
+                await loadCloud()
+            } catch {}
+        }
+    }
+
     private func openItem(_ item: DirProjectItem) {
+        if item.isCloud {
+            if item.mediaUrl.isEmpty {
+                if item.kind == "dance" { showToast("这条视频复刻没有成片地址") }
+                else if item.kind == "i2v" || item.kind == "edit" || item.kind == "cover" { showToast("这条项目没有可用成片地址") }
+                else { showToast("该项目还没有成片") }
+                return
+            }
+            preview = item
+            return
+        }
         if item.kind == "cover" || item.kind == "i2v" || item.kind == "edit" {
             if item.mediaUrl.isEmpty {
                 showToast("这条项目没有可用成片地址")
@@ -733,6 +973,18 @@ struct ProjectsFeatureView: View {
     }
 
     private func deleteItem(_ item: DirProjectItem) {
+        if item.isCloud {
+            guard store.isLoggedIn else {
+                showToast("请先登录后删除项目")
+                return
+            }
+            Task { @MainActor in
+                await deleteCloudItem(item)
+                reload()
+            }
+            showToast("项目已删除并同步云端")
+            return
+        }
         switch item.kind {
         case "cover":
             var list: [VoiceCoverHistoryItem] = []
@@ -782,6 +1034,15 @@ struct ProjectsFeatureView: View {
         }
         let name = String(clean.prefix(40))
         if name == item.name { return }
+        if item.isCloud {
+            if item.kind == "i2v" || item.kind == "edit" || item.kind == "long" {
+                renameCloudQuickItem(item, name)
+                showToast("剧名已修改")
+            } else {
+                showToast("该云端项目暂不支持在 App 改剧名")
+            }
+            return
+        }
         switch item.kind {
         case "cover":
             var list: [VoiceCoverHistoryItem] = []
@@ -944,7 +1205,6 @@ struct MemberFeatureView: View {
     @State private var payError = ""
     @State private var creating = false
     @State private var pollTask: Task<Void, Never>?
-    @State private var customCreditsInput = "500"
 
     private func intVal(_ v: Any?) -> Int {
         if let i = v as? Int { return i }
@@ -973,69 +1233,28 @@ struct MemberFeatureView: View {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: s) { UIApplication.shared.open(url) }
     }
-    private func customPriceCents(_ n: Int) -> Int {
-        if n <= 100 { return (n * 990 + 50) / 100 }
-        if n <= 500 { return 990 + ((n - 100) * 2910 + 200) / 400 }
-        if n <= 1000 { return 3900 + (n - 500) * 6 }
-        return 6900 + ((n - 1000) * 11 + 1) / 2
-    }
-    private func payPageURL(_ order: [String: Any], channel: String) -> String {
-        let raw = ((order["payment_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if channel == "wechat" && raw.contains("/payments/wechat/index") {
-            return raw.replacingOccurrences(of: "/payments/wechat/index", with: "/payments/wechat/payh5")
-        }
-        return raw
-    }
     private func closePay() {
         pollTask?.cancel(); pollTask = nil
         payPlan = nil; payOrder = nil; payError = ""; payStatusText = ""; creating = false
     }
-    private func openPaySheet(_ plan: [String: Any]) {
-        guard !creating else { return }
-        payPlan = plan
-        payChannel = "alipay"
-        payOrder = nil
-        payError = ""
-        payStatusText = "请选择支付宝或微信支付，再点击下方支付按钮"
-    }
-    private func selectPayChannel(_ channel: String) {
-        guard !creating else { return }
-        pollTask?.cancel(); pollTask = nil
-        payChannel = (channel == "wechat") ? "wechat" : "alipay"
-        payOrder = nil
-        payError = ""
-        payStatusText = "已选择\(payChannel == "wechat" ? "微信支付" : "支付宝")，点击下方按钮继续支付"
-    }
     private func startPay(_ plan: [String: Any], channel: String) {
         guard !creating else { return }
-        let target = (channel == "wechat") ? "wechat" : "alipay"
-        payPlan = plan; payChannel = target; creating = true; payError = ""; payOrder = nil
-        payStatusText = "正在创建\(target == "wechat" ? "微信支付" : "支付宝")订单…"
+        payPlan = plan; payChannel = channel; creating = true; payError = ""; payOrder = nil; payStatusText = "正在创建订单…"
         let code = (plan["code"] as? String) ?? ""
-        let customCredits = intVal(plan["custom_credits"])
         Task { @MainActor in
             do {
-                let r = try await store.voiceApi.createPay(planCode: code, channel: target, customCredits: customCredits)
+                let r = try await store.voiceApi.createPay(planCode: code, channel: channel)
                 payOrder = r
                 creating = false
-                let deep = target == "wechat" ? (((r["wechat_deeplink"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : ""
-                let page = payPageURL(r, channel: target)
-                let primary = deep.isEmpty ? page : deep
-                if !primary.isEmpty {
-                    openURL(primary)
-                    payStatusText = deep.isEmpty
-                        ? "已打开\(target == "wechat" ? "微信支付" : "支付宝")支付页面，完成支付后积分自动到账"
-                        : "已打开微信支付，完成支付后积分自动到账"
-                } else {
-                    payError = "未获取到支付地址，请重试"
-                    payStatusText = ""
-                }
+                payStatusText = "等待支付…"
+                let url = (r["payment_url"] as? String) ?? ""
+                if !url.isEmpty { openURL(url) } else { payError = "未获取到支付地址"; payStatusText = "" }
                 let orderNo = (r["order_no"] as? String) ?? ""
                 if !orderNo.isEmpty { startPolling(orderNo) }
             } catch {
                 creating = false
-                payError = "创建订单失败：" + ((error as? VoiceApiError)?.message ?? error.localizedDescription)
-                payStatusText = ""
+                payError = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                payStatusText = "创建订单失败"
             }
         }
     }
@@ -1159,7 +1378,7 @@ struct MemberFeatureView: View {
                             }
                             Text("✓ 到账 \(planCredits) 积分").font(.system(size: 12)).foregroundColor(AijuTheme.text)
                             if days > 0 { Text("✓ \(days) 天会员权益").font(.system(size: 12)).foregroundColor(AijuTheme.text) }
-                            Button("立即充值") { openPaySheet(p) }
+                            Button("立即充值") { startPay(p, channel: "alipay") }
                                 .buttonStyle(AijuPrimaryButtonStyle()).padding(.top, 3)
                         }
                         .padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard(radius: 16)
@@ -1167,42 +1386,28 @@ struct MemberFeatureView: View {
                     Text(selectedTab == 0 ? "积分可用于生图、配音、视频合成等按次消耗，不改变会员状态。" : "会员到期后恢复普通用户；已到账积分不受影响。")
                         .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("自定义充值积分").font(.system(size: 15, weight: .heavy)).foregroundColor(AijuTheme.text)
-                        Text("输入需要充值的积分数量，按积分包阶梯单价自动计算金额。")
-                            .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
-                        let customCount = Int(customCreditsInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-                        let customValid = customCount >= 10 && customCount <= 100000
-                        let customCents = customValid ? customPriceCents(customCount) : 0
-                        TextField("10–100000 积分", text: $customCreditsInput)
-                            .keyboardType(.numberPad)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: customCreditsInput) { newValue in
-                                let digits = String(newValue.filter { $0.isNumber }.prefix(6))
-                                if digits != newValue { customCreditsInput = digits }
-                            }
-                        if customValid {
-                            HStack(alignment: .lastTextBaseline, spacing: 4) {
-                                Text("应付").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
-                                Text(money(customCents)).font(.system(size: 19, weight: .heavy)).foregroundColor(AijuTheme.primary)
+                        Text("积分流水").font(.system(size: 15, weight: .heavy))
+                        if store.memberLedger.isEmpty {
+                            Text("还没有积分流水。").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                        } else {
+                            ForEach(Array(store.memberLedger.prefix(40).enumerated()), id: \.offset) { _, item in
+                                let reason = (item["reason"] as? String) ?? "积分变动"
+                                let delta = intVal(item["delta"])
+                                let balance = intVal(item["balance"])
+                                let created = Int64(intVal(item["created_at"]))
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(reason).font(.system(size: 12)).foregroundColor(AijuTheme.text)
+                                        Text(timeText(created)).font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text((delta >= 0 ? "+" : "") + "\(delta)").font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(delta >= 0 ? Color(hex: "15803D") : AijuTheme.textSecondary)
+                                    Text("余 \(balance)").font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
+                                }
+                                .padding(.vertical, 5)
                             }
                         }
-                        Button(customValid ? "充值 \(customCount) 积分 · \(money(customCents))" : "请输入 10–100000 积分") {
-                            guard customValid else { return }
-                            openPaySheet([
-                                "code": "custom",
-                                "name": "自定义充值 \(customCount) 积分",
-                                "description": "",
-                                "price_cents": customCents,
-                                "days": 0,
-                                "credits": customCount,
-                                "custom_credits": customCount
-                            ])
-                        }
-                        .buttonStyle(AijuPrimaryButtonStyle())
-                        .disabled(!customValid)
-                        .opacity(customValid ? 1 : 0.5)
-                        Text("阶梯单价与积分包一致：≤100 按 0.099 元/积分；100–500 约 0.073 元/积分；500–1000 约 0.06 元/积分；1000 以上约 0.055 元/积分。")
-                            .font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
                     }.padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard()
                     Text("成本价积分：生图 3/张 · 视频 1.3–5.4/秒 · 配音 1/25 字（约 10 积分/分钟） · ASR 1/次 · 文案/剧本 1–4/次 · 复刻拆解 1/次 + 分镜 2/次 · 视频剪辑/修复 1/次 · AI 翻唱 8/次。")
                         .font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
@@ -1220,62 +1425,27 @@ struct MemberFeatureView: View {
                 let orderNo = (payOrder?["order_no"] as? String) ?? ""
                 let amount = intVal(payOrder?["amount_cents"] ?? plan["price_cents"])
                 let payUrl = (payOrder?["payment_url"] as? String) ?? ""
-                let orderObj = payOrder ?? [:]
-                let pageUrl = payPageURL(orderObj, channel: payChannel)
-                let wxDeep = ((payOrder?["wechat_deeplink"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let qrCode = (payOrder?["qr_code"] as? String) ?? ""
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("充值 · \(name)").font(.system(size: 19, weight: .heavy))
                         Text("\(planCredits) 积分" + (days > 0 ? " · \(days) 天会员" : "") + " · 应付 \(money(amount))")
                             .font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
                         HStack(spacing: 8) {
-                            ChoiceChipView(label: "支付宝", selected: payChannel == "alipay") { selectPayChannel("alipay") }
-                            ChoiceChipView(label: "微信支付", selected: payChannel == "wechat") { selectPayChannel("wechat") }
+                            ChoiceChipView(label: "支付宝", selected: payChannel == "alipay") { payChannel = "alipay"; startPay(plan, channel: "alipay") }
+                            ChoiceChipView(label: "微信支付", selected: payChannel == "wechat") { payChannel = "wechat"; startPay(plan, channel: "wechat") }
                         }
-                        Button {
-                            startPay(plan, channel: payChannel)
-                        } label: {
-                            HStack(spacing: 6) {
-                                if creating { ProgressView().tint(.white) }
-                                Text(creating ? "正在创建支付订单…" : "使用\(payChannel == "wechat" ? "微信支付" : "支付宝")支付 \(money(amount))")
-                                    .font(.system(size: 14, weight: .bold))
-                            }.frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(AijuPrimaryButtonStyle())
-                        .disabled(creating)
                         if !orderNo.isEmpty {
                             Text("订单号 \(orderNo) · \(money(amount))").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
-                        if !payError.isEmpty {
-                            Text(payError).font(.system(size: 12)).foregroundColor(Color(hex: "B42318"))
-                        }
+                        if creating { ProgressView().tint(AijuTheme.primary) }
+                        if !payError.isEmpty { Text("创建订单失败：\(payError)").font(.system(size: 12)).foregroundColor(Color(hex: "B42318")) }
                         if !payStatusText.isEmpty && payError.isEmpty {
                             Text(payStatusText).font(.system(size: 12)).foregroundColor(payStatusText.contains("成功") ? Color(hex: "15803D") : AijuTheme.textSecondary)
                         }
                         if !payUrl.isEmpty && !creating {
-                            Button(payChannel == "wechat" && !wxDeep.isEmpty ? "打开微信支付" : (payChannel == "wechat" ? "打开微信扫码页" : "打开支付宝页面")) {
-                                let target = payChannel == "wechat" && !wxDeep.isEmpty ? wxDeep : pageUrl
-                                openURL(target)
-                            }.buttonStyle(AijuPrimaryButtonStyle())
-                            if payChannel == "wechat" && !wxDeep.isEmpty {
-                                Button("打不开微信？打开微信扫码支付页面") { openURL(pageUrl) }.buttonStyle(AijuOutlineButtonStyle())
-                            }
+                            Button("打开支付页面") { openURL(payUrl) }.buttonStyle(AijuPrimaryButtonStyle())
                             Button("我已完成支付") { manualCheck() }.buttonStyle(AijuOutlineButtonStyle())
                             Button("重新获取支付") { startPay(plan, channel: payChannel) }.buttonStyle(AijuOutlineButtonStyle())
-                        }
-                        if payChannel == "wechat" && !qrCode.isEmpty && !creating, let qrURL = URL(string: qrCode) {
-                            AsyncImage(url: qrURL) { phase in
-                                if let image = phase.image {
-                                    image.resizable().scaledToFit().frame(width: 170, height: 170)
-                                } else if phase.error != nil {
-                                    EmptyView()
-                                } else {
-                                    ProgressView().frame(width: 170, height: 170)
-                                }
-                            }
-                            Text("如未跳到微信，可截图二维码，用微信扫一扫 → 相册识别")
-                                .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
                         Text("支付成功后积分会自动到账；若未到账，请点击「我已完成支付」。")
                             .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
