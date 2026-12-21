@@ -254,7 +254,7 @@ struct BrandHeaderView: View {
                     .clipShape(Capsule())
                 if !store.updateLabel.isEmpty {
                     Button {
-                        if let url = URL(string: "https://ainiseo.com/aiju/studio/app") {
+                        if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
                             UIApplication.shared.open(url)
                         }
                         store.acceptWebUpdate()
