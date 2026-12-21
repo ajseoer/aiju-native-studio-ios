@@ -28,6 +28,7 @@ final class StudioStore: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var cloudSyncTask: Task<Void, Never>?
     private var cloudRestoring = false
+    private var latestWebVersion = ""
     private let defaults = UserDefaults.standard
     private let selectedKey = "aiju_ios_selected_project"
     private let cloudVideoPrefix = "aiju_ios_cloud_video_"
@@ -321,22 +322,68 @@ final class StudioStore: ObservableObject {
         applyWallet(wallet)
     }
 
-    func pollWebUpdate() async {
-        guard let url = URL(string: "https://ainiseo.com/api/version?t=\(Int(Date().timeIntervalSince1970 * 1000))") else { return }
+    private func fetchVersionText(_ urlString: String, key: String) async -> String {
+        guard let url = URL(string: urlString) else { return "" }
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            req.timeoutInterval = 8
+            let (data, _) = try await URLSession.shared.data(for: req)
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let ver = obj["version"] as? String, !ver.isEmpty else { return }
-            let key = "aiju_ios_last_web_version"
-            if let last = defaults.string(forKey: key), !last.isEmpty {
-                if last != ver { updateLabel = "网页端有更新" }
-            } else {
-                defaults.set(ver, forKey: key)
+                  let value = obj[key] as? String else { return "" }
+            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            return ""
+        }
+    }
+
+    private func isNewerVersion(_ remote: String, _ current: String) -> Bool {
+        func parts(_ v: String) -> [Int] {
+            guard let regex = try? NSRegularExpression(pattern: "\\d+", options: []) else { return [] }
+            let ns = v as NSString
+            let matches = regex.matches(in: v, options: [], range: NSRange(location: 0, length: ns.length)).prefix(4)
+            return matches.compactMap { Int(ns.substring(with: $0.range)) }
+        }
+        let a = parts(remote)
+        let b = parts(current)
+        if a.isEmpty || b.isEmpty { return false }
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    func pollWebUpdate() async {
+        let t = Int(Date().timeIntervalSince1970 * 1000)
+        let webVer = await fetchVersionText("https://ainiseo.com/api/version?t=\(t)", key: "version")
+        let iosVer = await fetchVersionText("https://ainiseo.com/mj/files/ios-info.json?t=\(t)", key: "version")
+        if !webVer.isEmpty { latestWebVersion = webVer }
+        let key = "aiju_ios_last_web_version"
+        let current = ((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var nextLabel = ""
+        if !iosVer.isEmpty && isNewerVersion(iosVer, current) {
+            nextLabel = "有更新 v\(iosVer)"
+        } else if !webVer.isEmpty {
+            let last = (defaults.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if last.isEmpty {
+                defaults.set(webVer, forKey: key)
+            } else if last != webVer {
+                nextLabel = "网页端有更新"
             }
-        } catch {}
+        }
+        if !webVer.isEmpty || !iosVer.isEmpty {
+            if updateLabel != nextLabel { updateLabel = nextLabel }
+        }
     }
 
     func acceptWebUpdate() {
+        if !latestWebVersion.isEmpty {
+            defaults.set(latestWebVersion, forKey: "aiju_ios_last_web_version")
+        }
         updateLabel = ""
     }
 
