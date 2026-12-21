@@ -366,6 +366,18 @@ final class AijuVoiceApi {
         try await requestJSON(path, method: "POST", body: ["rules": rules], auth: true)
     }
 
+    func proposeRules(issues: [String], projectId: String) async throws -> [String: Any] {
+        try await requestJSON("/api/aiju/rule-proposal", method: "POST", body: [
+            "issues": Array(issues.prefix(12)), "projectId": projectId, "episodeId": ""
+        ], auth: true)
+    }
+
+    func deleteProjectFiles(kind: String, projectId: String) async throws -> [String: Any] {
+        try await requestJSON("/api/project/files/delete", method: "POST", body: [
+            "kind": kind, "project_id": projectId
+        ], auth: true)
+    }
+
     func promoStart(payload: [String: Any]) async throws -> String {
         let r = try await requestJSON("/api/promo/llm/start", method: "POST", body: ["payload": payload], auth: true)
         if let ok = r["success"] as? Bool, !ok {

@@ -72,7 +72,7 @@ struct ContentView: View {
                                 onCreateProject: { showNewProject = true },
                                 onManage: { activeFeature = "项目管理" },
                                 onCheckScript: {
-                                    scriptIssues = store.checkScript()
+                                    Task { scriptIssues = await store.checkScriptWithRules() }
                                 },
                                 onDeleteProject: {
                                     guard let project = store.currentProject else {

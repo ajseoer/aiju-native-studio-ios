@@ -219,6 +219,7 @@ struct ProjectsFeatureView: View {
     @State private var renameText = ""
     @State private var preview: DirProjectItem?
     @State private var toastText: String?
+    @State private var cloudItems: [String: [DirProjectItem]] = [:]
 
     private var total: Int { groups.reduce(0) { $0 + $1.items.count } }
     private var visibleGroups: [DirGroupItem] {
@@ -338,6 +339,7 @@ struct ProjectsFeatureView: View {
         .sheet(item: $preview) { item in
             DirPreviewSheet(item: item, onToast: { showToast($0) })
         }
+        .task { await loadCloud() }
         .overlay(alignment: .bottom) {
             if let t = toastText {
                 Text(t)
@@ -564,10 +566,142 @@ struct ProjectsFeatureView: View {
             ))
         }
 
+        for (kind, items) in cloudItems {
+            for item in items {
+                let list = byKind[kind, default: []]
+                if !list.contains(where: { $0.id == item.id || (!item.mediaUrl.isEmpty && $0.mediaUrl == item.mediaUrl) }) {
+                    byKind[kind, default: []].append(item)
+                }
+            }
+        }
         return dirGroupOrder.compactMap { (kind, label) in
             let list = (byKind[kind] ?? []).sorted { $0.updated > $1.updated }
             return list.isEmpty ? nil : DirGroupItem(id: kind, label: label, items: list)
         }
+    }
+
+    private func parseObject(_ raw: Any?) -> [String: Any] {
+        if let s = raw as? String, let d = s.data(using: .utf8),
+           let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return o }
+        if let o = raw as? [String: Any] { return o }
+        return [:]
+    }
+    private func parseArray(_ raw: Any?) -> [[String: Any]] {
+        if let s = raw as? String, let d = s.data(using: .utf8),
+           let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { return a }
+        if let a = raw as? [[String: Any]] { return a }
+        return []
+    }
+    private func optStr(_ o: [String: Any], _ keys: String...) -> String {
+        for k in keys {
+            if let v = o[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return v }
+        }
+        return ""
+    }
+    private func optTime(_ o: [String: Any]) -> Int64 {
+        for k in ["updated", "created", "ts", "time", "updatedAt", "createdAt"] {
+            if let v = o[k] as? Double { return v > 1_000_000_000_000 ? Int64(v) : Int64(v * 1000) }
+            if let v = o[k] as? Int64 { return v > 1_000_000_000_000 ? v : v * 1000 }
+            if let v = o[k] as? Int { return v > 1_000_000_000 ? Int64(v) : Int64(v) * 1000 }
+        }
+        return Int64(Date().timeIntervalSince1970 * 1000)
+    }
+    private func cloudMedia(_ kind: String, _ o: [String: Any]) -> String {
+        let prod = (o["prod"] as? [String: Any]) ?? [:]
+        let v = (prod["video"] as? [String: Any]) ?? [:]
+        let raw: String
+        if kind == "cover" {
+            raw = optStr(o, "url", "audio_url") + (optStr(v, "url", "remote"))
+        } else {
+            raw = optStr(v, "url", "remote") + optStr(o, "video_url", "output_url")
+        }
+        if raw.hasPrefix("http") { return raw }
+        return resolveUrl(raw)
+    }
+
+    @MainActor
+    private func loadCloud() async {
+        guard store.isLoggedIn else { return }
+        do {
+            let r = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs", "aiju_video_replica_projects", "aiju_video_replica_state"])
+            let data = (r["data"] as? [String: Any]) ?? [:]
+            let quick = parseObject(data["aiju_quick_jobs"])
+            var out: [String: [DirProjectItem]] = [:]
+            for kind in ["cover", "i2v", "edit", "long", "merchant"] {
+                for o in parseArray(quick[kind]) {
+                    let id = optStr(o, "id")
+                    if id.isEmpty { continue }
+                    let repair = kind == "edit" && optStr(o, "mode") == "repair"
+                    let story = (o["story"] as? [String: Any]) ?? [:]
+                    let name = optStr(o, "display_name", "name", "title")
+                    let finalName = name.isEmpty ? (optStr(story, "title").isEmpty ? (repair ? "视频修复" : "未命名项目") : optStr(story, "title")) : name
+                    let media = cloudMedia(kind, o)
+                    let prod = (o["prod"] as? [String: Any]) ?? [:]
+                    let state = optStr(o, "status", "state")
+                    let statusText: String
+                    let tone: String
+                    if kind == "i2v" {
+                        if state == "running" { statusText = "生成中"; tone = "run" }
+                        else if state == "failed" { statusText = "生成失败"; tone = "fail" }
+                        else if state == "done" && !media.isEmpty { statusText = "已生成"; tone = "ok" }
+                        else { statusText = "已停止"; tone = "wait" }
+                    } else if kind == "edit" {
+                        statusText = repair ? "已修复" : "已剪辑"; tone = "ok"
+                    } else if kind == "cover" {
+                        statusText = "已生成"; tone = "ok"
+                    } else {
+                        statusText = !media.isEmpty ? "已出片" : "已保存"; tone = "ok"
+                    }
+                    let seconds = (o["seconds"] as? Int) ?? (o["total_seconds"] as? Int) ?? (o["duration"] as? Int) ?? 0
+                    let item = DirProjectItem(
+                        id: id, kind: kind, name: finalName, status: statusText, tone: tone,
+                        detail: kind == "edit" ? (repair ? "视频修复" : "视频剪辑") : (seconds > 0 ? "\(seconds) 秒" : (optStr(o, "mode") == "" ? "" : optStr(o, "mode"))),
+                        mediaUrl: media, isVideo: kind != "cover" || media.lowercased().hasSuffix(".mp4"),
+                        updated: optTime(o),
+                        canEdit: kind == "cover" ? false : true,
+                        canDelete: true,
+                        modeLabel: optStr(o, "mode"),
+                        ratio: optStr(o, "ratio").isEmpty ? "9:16" : optStr(o, "ratio"),
+                        seconds: seconds
+                    )
+                    out[kind, default: []].append(item)
+                }
+            }
+            for o in parseArray(data["aiju_video_replica_projects"]) {
+                let id = optStr(o, "id")
+                if id.isEmpty { continue }
+                let video = optStr(o, "video_url", "videoUrl")
+                out["dance", default: []].append(DirProjectItem(
+                    id: id, kind: "dance", name: optStr(o, "name").isEmpty ? "视频复刻" : optStr(o, "name"),
+                    status: video.isEmpty ? "待拆解" : "已出片", tone: video.isEmpty ? "wait" : "ok",
+                    detail: "视频复刻", mediaUrl: video.isEmpty ? "" : resolveUrl(video), isVideo: !video.isEmpty,
+                    updated: optTime(o), canEdit: false, canDelete: true
+                ))
+            }
+            cloudItems = out
+            reload()
+        } catch {}
+    }
+
+    private func deleteCloudItem(_ item: DirProjectItem) async {
+        guard store.isLoggedIn else { return }
+        let kind = item.kind
+        do {
+            let got = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs", "aiju_deleted_projects"])
+            let data = (got["data"] as? [String: Any]) ?? [:]
+            var deleted = parseObject(data["aiju_deleted_projects"])
+            deleted["\(kind):\(item.id)"] = Int(Date().timeIntervalSince1970 * 1000)
+            var quick = parseObject(data["aiju_quick_jobs"])
+            let arr = parseArray(quick[kind])
+            quick[kind] = arr.filter { optStr($0, "id") != item.id }
+            var payload: [String: Any] = ["aiju_deleted_projects": deleted]
+            if let d = try? JSONSerialization.data(withJSONObject: quick), let s = String(data: d, encoding: .utf8) {
+                payload["aiju_quick_jobs"] = s
+            }
+            _ = try? await store.voiceApi.userDataSave(data: payload)
+            _ = try? await store.voiceApi.deleteProjectFiles(kind: kind, projectId: item.id)
+            await loadCloud()
+        } catch {}
     }
 
     private func openItem(_ item: DirProjectItem) {
@@ -633,6 +767,9 @@ struct ProjectsFeatureView: View {
         default:
             showToast("项目已删除")
             reload()
+        }
+        if store.isLoggedIn {
+            Task { await deleteCloudItem(item) }
         }
     }
 

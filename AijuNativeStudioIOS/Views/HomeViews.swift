@@ -633,6 +633,7 @@ struct CharacterEditorCard: View {
 
 struct StoryboardTabView: View {
     @EnvironmentObject var store: StudioStore
+    @State private var checkLines: [String]?
 
     private var shots: [StoryboardShot] {
         store.currentProject?.shots ?? []
@@ -645,6 +646,12 @@ struct StoryboardTabView: View {
                     .buttonStyle(AijuOutlineButtonStyle())
                     .disabled(!store.isLoggedIn || (store.currentProject?.segments.isEmpty ?? true))
                     .opacity(store.isLoggedIn && !(store.currentProject?.segments.isEmpty ?? true) ? 1 : 0.45)
+                Button("分镜检查") {
+                    Task { checkLines = await store.checkStoryboardWithRules() }
+                }
+                .buttonStyle(AijuOutlineButtonStyle())
+                .disabled(!store.isLoggedIn || shots.isEmpty)
+                .opacity(store.isLoggedIn && !shots.isEmpty ? 1 : 0.45)
                 Button("+ 分镜") { store.addShot() }
                     .buttonStyle(AijuOutlineButtonStyle())
                     .disabled(!store.isLoggedIn)
@@ -672,6 +679,11 @@ struct StoryboardTabView: View {
                     ShotEditorCard(index: index, shotID: shot.id, canEdit: store.isLoggedIn)
                 }
             }
+        }
+        .alert("分镜检查", isPresented: Binding(get: { checkLines != nil }, set: { if !$0 { checkLines = nil } })) {
+            Button("知道了", role: .cancel) { checkLines = nil }
+        } message: {
+            Text((checkLines ?? []).joined(separator: "\n"))
         }
     }
 }
