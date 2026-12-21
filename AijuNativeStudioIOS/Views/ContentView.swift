@@ -292,6 +292,16 @@ struct BrandHeaderView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
+                if store.isAdmin {
+                    Button(action: { onQuickAction("会员管理") }) {
+                        Text("会员管理")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(AijuTheme.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button(action: { onQuickAction("开户代理") }) {
                     Text("开户代理")
                         .font(.system(size: 13, weight: .medium))
@@ -315,7 +325,7 @@ struct BrandHeaderView: View {
 
             HStack(spacing: 0) {
                 let navItems: [String] = store.isAdmin
-                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
+                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置", "APP广告"]
                     : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
                 ForEach(navItems, id: \.self) { label in
                     Button(action: { onQuickAction(label) }) {

@@ -138,6 +138,10 @@ struct FeatureScreenView: View {
                 AdminModelsFeatureView(onBack: onBack)
             case "会员充值":
                 MemberFeatureView(onBack: onBack, onShowLogin: onShowLogin)
+            case "会员管理":
+                RealMemberAdminFeatureView(onBack: onBack, onOpenRecharge: { onNavigate("会员充值") }, onShowLogin: onShowLogin)
+            case "APP广告", "APP广告代码管理":
+                RealAppAdsFeatureView(onBack: onBack, onShowLogin: onShowLogin)
             case "开户代理":
                 AgentFeatureView(onBack: onBack, onShowLogin: onShowLogin)
             case "AI翻唱工坊":
@@ -147,17 +151,17 @@ struct FeatureScreenView: View {
             case "AI视频工坊":
                 VideoStudioFeatureView(onBack: onBack, onOpenTab: onOpenTab, onOpenFeature: onNavigate)
             case "图生视频":
-                ImageToVideoFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
+                RealI2vFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "商家带货视频":
-                MerchantVideoFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin, onOpenTab: onOpenTab)
+                RealMerchantFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin, onOpenTab: onOpenTab)
             case "动作复刻":
-                MotionCloneFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
+                RealMotionCloneFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "画质修复":
                 VideoRepairFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "智能剪辑":
-                SmartEditFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
+                RealSmartEditFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "数字人口播":
-                DigitalHumanFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
+                RealDigitalHumanFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             default:
                 ScrollView {
                     EmptyHintView(text: "暂未找到该功能页面。")

@@ -400,6 +400,174 @@ final class AijuVoiceApi {
         try await requestJSON("/api/user/data", method: "POST", body: ["data": data, "deleted": deleted], auth: true)
     }
 
+    // MARK: - Real feature APIs (web parity: I2V / merchant / dance / edit / repair / DH / admin)
+
+    func uploadImage(data: Data, name: String, mime: String = "image/jpeg") async throws -> VoiceUpload {
+        guard hasToken else { throw VoiceApiError("请先登录后上传", 401) }
+        guard !data.isEmpty else { throw VoiceApiError("文件为空") }
+        let safeName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "image.jpg" : name
+        let enc = safeName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? safeName
+        guard let url = URL(string: base + "/api/upload?name=" + enc) else { throw VoiceApiError("上传地址错误") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue(mime, forHTTPHeaderField: "Content-Type")
+        let respData: Data
+        let resp: URLResponse
+        do {
+            (respData, resp) = try await session.upload(for: req, from: data)
+        } catch {
+            throw VoiceApiError(error.localizedDescription.isEmpty ? "无法连接服务" : error.localizedDescription)
+        }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any]
+        if status >= 400 { throw VoiceApiError(errorMessage(obj, status), status) }
+        if let success = obj?["success"] as? Bool, !success { throw VoiceApiError(errorMessage(obj, status), status) }
+        let returnedName = ((obj?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? safeName
+        var out = ((obj?["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
+        if out.isEmpty, let path = (obj?["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            let tail = path.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? path
+            out = "/mj/files/" + tail
+        }
+        if out.isEmpty { out = "/mj/files/" + returnedName }
+        return VoiceUpload(name: returnedName, url: out)
+    }
+
+    func videoModels() async throws -> [[String: Any]] {
+        let r = try await requestJSON("/mj/user/video/models", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+        return (r["models"] as? [[String: Any]]) ?? []
+    }
+
+    func submitVideo(payload: [String: Any]) async throws -> String {
+        let r = try await requestJSON("/mj/user/video/submit", method: "POST", body: payload, auth: true)
+        let direct = (r["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nested = ((r["data"] as? [String: Any])?["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tid = direct.isEmpty ? nested : direct
+        guard !tid.isEmpty else { throw VoiceApiError("服务器没有返回任务编号") }
+        return tid
+    }
+
+    func queryVideo(taskId: String) async throws -> [String: Any] {
+        try await requestJSON("/mj/user/video/query", method: "POST", body: [
+            "task_id": taskId, "prompts": [""]
+        ], auth: true)
+    }
+
+    func cancelVideo(taskId: String) async {
+        _ = try? await requestJSON("/api/video/cancel", method: "POST", body: ["task_id": taskId], auth: true)
+    }
+
+    func mergeVideos(files: [String], audioUrl: String = "", projectId: String = "") async throws -> String {
+        var body: [String: Any] = ["files": files]
+        if !audioUrl.isEmpty { body["audio_url"] = audioUrl }
+        if !projectId.isEmpty { body["project_id"] = projectId }
+        let r = try await requestJSON("/api/video/merge", method: "POST", body: body, auth: true)
+        let url = (r["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !url.isEmpty else { throw VoiceApiError("合成没有返回成片地址") }
+        return url
+    }
+
+    func cloneFetch(url: String) async throws -> [String: Any] {
+        try await requestJSON("/api/clone/fetch", method: "POST", body: ["url": url.trimmingCharacters(in: .whitespacesAndNewlines)], auth: true)
+    }
+
+    func promoWait(payload: [String: Any]) async throws -> [String: Any] {
+        var lastError: Error = VoiceApiError("AI 处理失败")
+        for attempt in 0..<2 {
+            do {
+                let start = try await requestJSON("/api/promo/llm/start", method: "POST", body: ["payload": payload], auth: true)
+                let jid = (start["job_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !jid.isEmpty else { throw VoiceApiError("AI 任务创建失败") }
+                for _ in 0..<300 {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    let st = try await requestJSON("/api/promo/llm/status", query: [
+                        "job_id": jid, "t": String(Int(Date().timeIntervalSince1970 * 1000))
+                    ], auth: true)
+                    let status = (st["status"] as? String ?? "").lowercased()
+                    if status == "done" { return (st["result"] as? [String: Any]) ?? [:] }
+                    if status == "failed" || status == "cancelled" || status == "canceled" {
+                        let msg = (st["error"] as? String) ?? (st["message"] as? String) ?? "AI 处理失败"
+                        throw VoiceApiError(msg)
+                    }
+                }
+                throw VoiceApiError("AI 处理超时，请重试")
+            } catch {
+                lastError = error
+                let status = (error as? VoiceApiError)?.status ?? 0
+                let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                let low = msg.lowercased()
+                let retryable = status == 0 || status == 404 || status == 502 || status == 503 || status == 504 ||
+                    msg.contains("任务不存在") || low.contains("timeout") || msg.contains("超时") || low.contains("upstream") || low.contains("bad gateway")
+                if !retryable || attempt >= 1 { throw error }
+                try? await Task.sleep(nanoseconds: 900_000_000)
+            }
+        }
+        throw lastError
+    }
+
+    func adminUsers() async throws -> [String: Any] {
+        try await requestJSON("/api/member/admin/users", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func adminUpdateMember(username: String, credits: Int, days: Int, planCode: String, free: Bool) async throws -> [String: Any] {
+        try await requestJSON("/api/member/admin/update", method: "POST", body: [
+            "username": username, "credits": credits, "days": days, "plan_code": planCode, "free": free
+        ], auth: true)
+    }
+
+    func adminDeleteMember(username: String) async throws -> [String: Any] {
+        try await requestJSON("/api/member/admin/delete", method: "POST", body: ["username": username], auth: true)
+    }
+
+    func appAdsGet() async throws -> [String: Any] {
+        try await requestJSON("/api/admin/app-ads", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func appAdsSave(config: Any) async throws -> [String: Any] {
+        try await requestJSON("/api/admin/app-ads", method: "POST", body: ["config": config], auth: true)
+    }
+
+    private func gpuRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        guard let url = URL(string: base + "/aiju/studio/live-gpu" + path) else { throw VoiceApiError("请求地址错误") }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("aiju-live-9f3c7b1e", forHTTPHeaderField: "X-Live-Token")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body = body {
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if status >= 400 || obj?["ok"] as? Bool == false {
+            throw VoiceApiError(errorMessage(obj, status), status)
+        }
+        return obj ?? [:]
+    }
+
+    func dhAvatars() async throws -> [[String: Any]] {
+        let r = try await gpuRequest("/avatars")
+        let data = (r["data"] as? [String: Any]) ?? [:]
+        return (data["avatars"] as? [[String: Any]]) ?? []
+    }
+
+    func dhRender(text: String, voice: String, ratio: String, avatar: String) async throws -> String {
+        let r = try await gpuRequest("/dh/render", method: "POST", body: [
+            "text": text, "voice": voice, "ratio": ratio, "avatar": avatar
+        ])
+        let job = (r["data"] as? [String: Any]) ?? [:]
+        let jid = (job["job_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !jid.isEmpty else { throw VoiceApiError("没有返回任务编号") }
+        return jid
+    }
+
+    func dhJob(jobId: String) async throws -> [String: Any] {
+        let enc = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
+        let r = try await gpuRequest("/dh/job/" + enc)
+        return (r["data"] as? [String: Any]) ?? [:]
+    }
+
     private func decodeSongs(_ raw: Any) -> [VoiceSong] {
         if let s = raw as? String {
             guard let data = s.data(using: .utf8) else { return [] }

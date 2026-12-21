@@ -26,8 +26,11 @@ final class StudioStore: ObservableObject {
 
     let voiceApi = AijuVoiceApi.shared
     private var streamTask: Task<Void, Never>?
+    private var cloudSyncTask: Task<Void, Never>?
+    private var cloudRestoring = false
     private let defaults = UserDefaults.standard
     private let selectedKey = "aiju_ios_selected_project"
+    private let cloudVideoPrefix = "aiju_ios_cloud_video_"
 
     static let sampleVideoURL = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 
@@ -35,8 +38,15 @@ final class StudioStore: ObservableObject {
         isLoggedIn = voiceApi.hasToken
         isAdmin = voiceApi.isAdmin
         isMember = defaults.bool(forKey: "aiju_ios_member")
+        cloudRestoring = true
         loadProjects()
-        if isLoggedIn { Task { await refreshRuleLibraries() } }
+        cloudRestoring = false
+        if isLoggedIn {
+            Task {
+                await refreshRuleLibraries()
+                await restoreProjectsFromCloud()
+            }
+        }
     }
 
     var currentProject: StudioProject? {
@@ -73,6 +83,166 @@ final class StudioStore: ObservableObject {
         if let id = selectedProjectID {
             defaults.set(id, forKey: selectedKey)
         }
+        scheduleCloudSync()
+    }
+
+    private func scheduleCloudSync() {
+        guard isLoggedIn, !cloudRestoring, voiceApi.hasToken else { return }
+        cloudSyncTask?.cancel()
+        cloudSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if Task.isCancelled { return }
+            await self?.syncProjectsToCloud()
+        }
+    }
+
+    private func projectToCloudJson(_ p: StudioProject) -> [String: Any] {
+        let ordered = p.segments.sorted { $0.startSec < $1.startSec }
+        let script = ordered.map { $0.content }.joined(separator: "\n\n")
+        let segArr: [[String: Any]] = ordered.map {
+            ["startSec": $0.startSec, "endSec": $0.endSec, "content": $0.content]
+        }
+        let charArr: [[String: Any]] = p.characters.map {
+            ["name": $0.name, "persona": $0.persona, "appearance": $0.appearance]
+        }
+        let shotArr: [[String: Any]] = p.shots.map {
+            ["durationSec": $0.durationSec, "sceneDescription": $0.sceneDescription, "visualDescription": $0.visualDescription]
+        }
+        let planSegs: [[String: Any]] = p.shots.map {
+            ["seconds": max(1, $0.durationSec), "scene": $0.sceneDescription, "prompt": $0.visualDescription, "text": $0.visualDescription]
+        }
+        let totalSeg = ordered.reduce(0) { $0 + max(1, $1.endSec - $1.startSec) }
+        let totalShot = p.shots.reduce(0) { $0 + max(1, $1.durationSec) }
+        let total = totalSeg > 0 ? totalSeg : (totalShot > 0 ? totalShot : 135)
+        let updated = Int64(p.updatedAt.timeIntervalSince1970 * 1000)
+        let video = defaults.string(forKey: cloudVideoPrefix + p.id) ?? ""
+        return [
+            "id": p.id, "name": p.name, "display_name": p.name,
+            "created": updated, "updated": updated, "nameLocked": true,
+            "document": script, "mode": "script", "total": total, "seg": 45, "style": "都市情感",
+            "plan": ["segments": planSegs, "builtAt": updated],
+            "app_segments": segArr, "app_characters": charArr, "app_shots": shotArr, "app_video": video
+        ]
+    }
+
+    func syncProjectsToCloud() async {
+        guard isLoggedIn, voiceApi.hasToken else { return }
+        do {
+            let r = try await voiceApi.userDataGetKeys(["aiju_drama_projects"])
+            let data = (r["data"] as? [String: Any]) ?? [:]
+            var existing: [[String: Any]] = []
+            if let s = data["aiju_drama_projects"] as? String, let d = s.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+                existing = arr
+            }
+            var next: [[String: Any]] = []
+            for p in projects where !p.isDemo {
+                var item = projectToCloudJson(p)
+                if let old = existing.first(where: { rfStr($0, "id") == p.id }) {
+                    for (k, v) in old where item[k] == nil { item[k] = v }
+                }
+                next.append(item)
+            }
+            for old in existing {
+                let id = rfStr(old, "id")
+                if id.isEmpty || next.contains(where: { rfStr($0, "id") == id }) { continue }
+                if next.count >= 30 { break }
+                if old.keys.contains("app_segments") || old.keys.contains("app_shots") || old.keys.contains("app_characters") {
+                    next.append(old)
+                }
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: next), let s = String(data: d, encoding: .utf8) {
+                _ = try? await voiceApi.userDataSave(data: ["aiju_drama_projects": s])
+            }
+        } catch {}
+    }
+
+    func restoreProjectsFromCloud() async {
+        guard isLoggedIn, voiceApi.hasToken else { return }
+        do {
+            let r = try await voiceApi.userDataGetKeys(["aiju_drama_projects", "aiju_deleted_projects"])
+            let data = (r["data"] as? [String: Any]) ?? [:]
+            var del: [String: Any] = [:]
+            if let s = data["aiju_deleted_projects"] as? String, let d = s.data(using: .utf8),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { del = o }
+            var arr: [[String: Any]] = []
+            if let s = data["aiju_drama_projects"] as? String, let d = s.data(using: .utf8),
+               let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { arr = a }
+            cloudRestoring = true
+            for o in arr {
+                let id = rfStr(o, "id")
+                if id.isEmpty || id == DemoData.projectID { continue }
+                let hasApp = o.keys.contains("app_segments") || o.keys.contains("app_shots") || o.keys.contains("app_characters") || !rfStr(o, "app_video").isEmpty
+                if !hasApp { continue }
+                let delAt = (del["drama:\(id)"] as? NSNumber)?.int64Value ?? 0
+                let updatedMs = (o["updated"] as? NSNumber)?.int64Value ?? 0
+                if delAt > 0 && delAt >= updatedMs { continue }
+                let name = rfStr(o, "name", "display_name")
+                let updatedDate = Date(timeIntervalSince1970: TimeInterval(updatedMs > 0 ? Double(updatedMs) / 1000.0 : Date().timeIntervalSince1970))
+                let segs: [ScriptSegment] = (o["app_segments"] as? [[String: Any]] ?? []).map { s in
+                    ScriptSegment(startSec: rfInt(s, "startSec", "start_sec"), endSec: rfInt(s, "endSec", "end_sec"), content: rfStr(s, "content"))
+                }
+                let chars: [CharacterProfile] = (o["app_characters"] as? [[String: Any]] ?? []).map { c in
+                    CharacterProfile(name: rfStr(c, "name"), persona: rfStr(c, "persona"), appearance: rfStr(c, "appearance"))
+                }
+                let shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
+                    StoryboardShot(durationSec: rfInt(sh, "durationSec", "duration_sec"), sceneDescription: rfStr(sh, "sceneDescription"), visualDescription: rfStr(sh, "visualDescription"))
+                }
+                let video = rfStr(o, "app_video")
+                if !video.isEmpty { defaults.set(video, forKey: cloudVideoPrefix + id) }
+                if let idx = projects.firstIndex(where: { $0.id == id }) {
+                    let localMs = Int64(projects[idx].updatedAt.timeIntervalSince1970 * 1000)
+                    if updatedMs >= localMs && (!segs.isEmpty || !chars.isEmpty || !shots.isEmpty) {
+                        if !name.isEmpty { projects[idx].name = name }
+                        projects[idx].updatedAt = updatedDate
+                        if !segs.isEmpty { projects[idx].segments = segs }
+                        if !chars.isEmpty { projects[idx].characters = chars }
+                        if !shots.isEmpty { projects[idx].shots = shots }
+                    }
+                } else if !segs.isEmpty || !chars.isEmpty || !shots.isEmpty {
+                    projects.insert(StudioProject(
+                        id: id,
+                        name: name.isEmpty ? "AI短剧" : name,
+                        isDemo: false,
+                        updatedAt: updatedDate,
+                        segments: segs,
+                        characters: chars,
+                        shots: shots
+                    ), at: 0)
+                }
+            }
+            cloudRestoring = false
+            saveProjects()
+            if let sel = selectedProjectID, projects.contains(where: { $0.id == sel }) {
+                videoURL = defaults.string(forKey: cloudVideoPrefix + sel)
+            }
+        } catch {
+            cloudRestoring = false
+        }
+    }
+
+    private func removeProjectFromCloud(_ id: String) async {
+        guard isLoggedIn, voiceApi.hasToken else { return }
+        do {
+            let r = try await voiceApi.userDataGetKeys(["aiju_drama_projects", "aiju_deleted_projects"])
+            let data = (r["data"] as? [String: Any]) ?? [:]
+            var arr: [[String: Any]] = []
+            if let s = data["aiju_drama_projects"] as? String, let d = s.data(using: .utf8),
+               let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] { arr = a }
+            arr.removeAll { rfStr($0, "id") == id }
+            var del: [String: Any] = [:]
+            if let s = data["aiju_deleted_projects"] as? String, let d = s.data(using: .utf8),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { del = o }
+            del["drama:\(id)"] = rfMs()
+            var payload: [String: Any] = [:]
+            if let d = try? JSONSerialization.data(withJSONObject: arr), let s = String(data: d, encoding: .utf8) {
+                payload["aiju_drama_projects"] = s
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: del), let s = String(data: d, encoding: .utf8) {
+                payload["aiju_deleted_projects"] = s
+            }
+            _ = try? await voiceApi.userDataSave(data: payload)
+        } catch {}
     }
 
     func showToast(_ text: String) {
@@ -99,6 +269,7 @@ final class StudioStore: ObservableObject {
             defaults.set(true, forKey: "aiju_ios_logged_in")
             await refreshMemberCenter()
             await refreshRuleLibraries()
+            await restoreProjectsFromCloud()
             showToast("已登录，已连接爱剧AI账号")
             return true
         } catch {
@@ -109,6 +280,8 @@ final class StudioStore: ObservableObject {
     }
 
     func logout() {
+        cloudSyncTask?.cancel()
+        cloudSyncTask = nil
         isLoggedIn = false
         isAdmin = false
         memberWallet = [:]
@@ -170,8 +343,8 @@ final class StudioStore: ObservableObject {
     func selectProject(_ id: String) {
         if isStreaming { return }
         selectedProjectID = id
-        videoURL = nil
-        videoStatus = ""
+        videoURL = defaults.string(forKey: cloudVideoPrefix + id)
+        videoStatus = videoURL == nil ? "" : "成片已保存"
         saveProjects()
     }
 
@@ -210,7 +383,9 @@ final class StudioStore: ObservableObject {
         if selectedProjectID == id {
             selectedProjectID = nil
         }
+        defaults.removeObject(forKey: cloudVideoPrefix + id)
         saveProjects()
+        Task { await removeProjectFromCloud(id) }
         showToast("已删除项目：\(project.name)")
     }
 
@@ -623,27 +798,32 @@ final class StudioStore: ObservableObject {
         let styleName = style.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PromptLibrary.defaultStyle : style
         let total = PromptLibrary.durations.contains(totalSeconds) ? totalSeconds : PromptLibrary.defaultTotalSeconds
         ensureAgentGreeting()
+        let history: [[String: Any]] = agentMessages.filter {
+            !$0.streaming && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.suffix(40).map { m in
+            ["role": m.role == "user" ? "user" : "assistant", "content": m.content]
+        }
         agentMessages.append(AgentMessage(role: "user", content: clean))
-        agentMessages.append(AgentMessage(role: "assistant", content: "正在按「\(styleName)」构思 \(total / 45) 段剧本…", streaming: true))
+        agentMessages.append(AgentMessage(role: "assistant", content: "正在请求爱剧AI Agent…", streaming: true))
         let assistantID = agentMessages.last!.id
         isStreaming = true
         streamTask = Task { [weak self] in
             guard let self = self else { return }
-            var project = self.currentProject
-            if project == nil || project!.isDemo {
-                let shortName = String(clean.prefix(12))
-                let newID = self.createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
-                project = self.projects.first(where: { $0.id == newID })
-            }
-            guard let pid = project?.id else {
-                self.isStreaming = false
-                return
-            }
-            let full = ScriptAnalyzer.buildMockScript(prompt: clean, style: styleName, totalSeconds: total)
-            let chars = Array(full)
-            var built = ""
-            var offset = 0
-            while offset < chars.count {
+            do {
+                let currentDoc = self.currentProject?.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n") ?? ""
+                let payload: [String: Any] = [
+                    "task": "novel_chat",
+                    "mode": "script",
+                    "style": styleName,
+                    "document": currentDoc,
+                    "total_seconds": total,
+                    "episode_no": 1,
+                    "previous_episodes": [],
+                    "instruction": clean,
+                    "messages": Array(history),
+                    "seg": 15
+                ]
+                let r = try await self.voiceApi.promoWait(payload: payload)
                 if Task.isCancelled {
                     if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
                         self.agentMessages[idx].content = "已停止生成，可以调整想法后重新发送。"
@@ -653,42 +833,40 @@ final class StudioStore: ObservableObject {
                     self.showToast("已停止生成")
                     return
                 }
-                let end = min(offset + 16, chars.count)
-                built += String(chars[offset..<end])
-                offset = end
-                let preview = built.count > 520 ? "…" + String(built.suffix(520)) : built
-                if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                    self.agentMessages[idx].content = preview.isEmpty ? "正在接收流式内容…" : preview
-                    self.agentMessages[idx].streaming = true
+                let d: [String: Any] = (r["data"] as? [String: Any]) ?? r
+                if let err = d["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw VoiceApiError(err)
                 }
-                try? await Task.sleep(nanoseconds: 35_000_000)
-            }
-            let segments = ScriptAnalyzer.parseSegments(full)
-            guard !segments.isEmpty else {
+                let reply = (d["reply"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !reply.isEmpty else { throw VoiceApiError("AI 没有返回内容") }
                 if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                    self.agentMessages[idx].content = "生成失败：无法解析剧本分段"
+                    self.agentMessages[idx].content = reply
                     self.agentMessages[idx].streaming = false
                 }
-                self.isStreaming = false
-                return
+                let segments = ScriptAnalyzer.parseSegments(reply)
+                let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
+                if looksLikeScript && !segments.isEmpty {
+                    var pid = self.currentProject?.id
+                    if pid == nil || self.currentProject?.isDemo == true {
+                        let shortName = String(clean.prefix(12))
+                        pid = self.createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
+                    }
+                    if let targetID = pid, let index = self.projects.firstIndex(where: { $0.id == targetID }) {
+                        self.projects[index].segments = segments
+                        self.projects[index].characters = ScriptAnalyzer.extractCharacters(reply)
+                        self.projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
+                        self.projects[index].updatedAt = Date()
+                        self.saveProjects()
+                    }
+                }
+                self.showToast("Agent 已回复")
+            } catch {
+                if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
+                    self.agentMessages[idx].content = "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+                    self.agentMessages[idx].streaming = false
+                }
+                self.showToast("Agent 请求失败")
             }
-            let extracted = ScriptAnalyzer.extractCharacters(full)
-            let shots = ScriptAnalyzer.buildStoryboard(full)
-            if let index = self.projects.firstIndex(where: { $0.id == pid }) {
-                self.projects[index].segments = segments
-                self.projects[index].characters = extracted
-                self.projects[index].shots = shots
-                self.projects[index].updatedAt = Date()
-                self.saveProjects()
-            }
-            let firstLine = segments.first.map { String($0.content.replacingOccurrences(of: "\n", with: " ").prefix(64)) } ?? ""
-            var summary = "已按「\(styleName)」生成 \(segments.count) 段剧本（\(total) 秒），提取 \(extracted.count) 个角色，拆出 \(shots.count) 条分镜。"
-            if !firstLine.isEmpty { summary += "\n\n开场预览：\(firstLine)" }
-            if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                self.agentMessages[idx].content = summary
-                self.agentMessages[idx].streaming = false
-            }
-            self.showToast("生成完成：\(segments.count) 段剧本 · \(extracted.count) 个角色 · \(shots.count) 条分镜")
             self.isStreaming = false
             self.streamTask = nil
         }
@@ -716,14 +894,90 @@ final class StudioStore: ObservableObject {
         isVideoGenerating = true
         videoURL = nil
         videoStatus = "正在提交视频生成任务…"
+        let project = current
+        let projectID = project.id
         Task { [weak self] in
             guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            self.videoStatus = "任务已提交，等待生成…"
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            self.videoURL = StudioStore.sampleVideoURL
-            self.videoStatus = "视频生成完成（本地演示）"
-            self.isVideoGenerating = false
+            defer { self.isVideoGenerating = false }
+            do {
+                let rawModels = try await self.voiceApi.videoModels()
+                var models = rfParseModels(rawModels)
+                let prefer = models.filter { $0.name.lowercased().contains("aimasker") || $0.name.lowercased().contains("happywan") }
+                if !prefer.isEmpty { models = prefer }
+                guard let model = models.first else { throw VoiceApiError("服务器未配置可用视频模型") }
+                let shots = project.shots.isEmpty
+                    ? project.segments.sorted(by: { $0.startSec < $1.startSec }).map {
+                        StoryboardShot(durationSec: max(2, min(45, $0.endSec - $0.startSec)), sceneDescription: "", visualDescription: $0.content)
+                    }
+                    : project.shots
+                let pieces = shots.isEmpty ? [StoryboardShot(durationSec: 15, sceneDescription: "", visualDescription: project.name)] : shots
+                var urls: [String] = []
+                for (index, shot) in pieces.enumerated() {
+                    if Task.isCancelled { return }
+                    let sec = max(model.minSec, min(model.maxSec, shot.durationSec > 0 ? shot.durationSec : 15))
+                    let prompt = [shot.sceneDescription, shot.visualDescription]
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "。")
+                    self.videoStatus = "正在生成第 \(index + 1)/\(pieces.count) 段…"
+                    let payload: [String: Any] = [
+                        "prompts": [prompt.isEmpty ? project.name : prompt],
+                        "images": [],
+                        "seconds": sec,
+                        "billing_seconds": sec,
+                        "model": model.name,
+                        "ratio": "9:16",
+                        "project_id": projectID,
+                        "segment_index": index,
+                        "client_task_id": "novel_\(rfMs())_\(index)"
+                    ]
+                    let tid = try await self.voiceApi.submitVideo(payload: payload)
+                    var finished = false
+                    var fails = 0
+                    for _ in 0..<120 {
+                        if Task.isCancelled { await self.voiceApi.cancelVideo(taskId: tid); return }
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        let q: [String: Any]
+                        do {
+                            q = try await self.voiceApi.queryVideo(taskId: tid)
+                            fails = 0
+                        } catch {
+                            fails += 1
+                            if fails >= 5 { throw error }
+                            continue
+                        }
+                        let r = rfQueryResult(q)
+                        if rfIsDoneStatus(r.status) {
+                            guard !r.url.isEmpty else { throw VoiceApiError("生成完成但没有返回视频地址") }
+                            urls.append(r.url)
+                            finished = true
+                            break
+                        }
+                        if rfIsFailStatus(r.status) {
+                            throw VoiceApiError(r.error.isEmpty ? "第 \(index + 1) 段生成失败" : r.error)
+                        }
+                        self.videoStatus = "正在生成第 \(index + 1)/\(pieces.count) 段… \(max(1, r.progress))%"
+                    }
+                    if !finished { throw VoiceApiError("第 \(index + 1) 段生成超时") }
+                }
+                let merged: String
+                if urls.count <= 1 {
+                    merged = urls.first ?? ""
+                } else {
+                    self.videoStatus = "正在合成成片…"
+                    merged = try await self.voiceApi.mergeVideos(files: urls.map { rfBasename($0) }, projectId: projectID)
+                }
+                guard !merged.isEmpty else { throw VoiceApiError("没有返回成片地址") }
+                let full = rfResolve(merged)
+                self.videoURL = full
+                self.defaults.set(full, forKey: self.cloudVideoPrefix + projectID)
+                self.videoStatus = "视频生成完成"
+                self.saveProjects()
+                self.showToast("视频生成完成，已保存到云端")
+            } catch {
+                self.videoStatus = "视频生成失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+                self.showToast(self.videoStatus)
+            }
         }
     }
 
