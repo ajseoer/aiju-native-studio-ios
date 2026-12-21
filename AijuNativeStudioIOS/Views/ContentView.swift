@@ -74,6 +74,7 @@ struct ContentView: View {
                         ScrollView {
                             VStack(spacing: 0) {
                                 WideBrandHeaderView(
+                                    screenWidth: geo.size.width,
                                     loggedIn: store.isLoggedIn,
                                     onHome: {
                                         activeFeature = nil
@@ -622,6 +623,7 @@ struct StepTabsCardView: View {
 
 struct WideBrandHeaderView: View {
     @EnvironmentObject var store: StudioStore
+    let screenWidth: CGFloat
     let loggedIn: Bool
     let onHome: () -> Void
     let onAccount: () -> Void
@@ -735,22 +737,24 @@ struct WideBrandHeaderView: View {
             .padding(.horizontal, 32)
             .padding(.vertical, 12)
 
+            let availableWidth = max(0, screenWidth - 64)
+            let linksWidth = min(availableWidth * 0.69, 666)
+            let adWidth = min(max(0, availableWidth - linksWidth - 14), 420)
             HStack(spacing: 14) {
+                Spacer(minLength: 0)
                 if !store.homeBanner.isEmpty {
                     HomeAdBannerView(
                         isAdmin: store.isAdmin,
                         onOpenSettings: { onQuickAction("APP广告") },
                         wide: true
                     )
-                    .frame(maxWidth: .infinity)
-                } else {
-                    Spacer(minLength: 0)
+                    .frame(width: adWidth)
                 }
                 WideQuickLinksView(
                     isAdmin: store.isAdmin,
                     onQuickAction: onQuickAction
                 )
-                .frame(maxWidth: .infinity)
+                .frame(width: linksWidth)
             }
             .padding(.horizontal, 32)
             .padding(.vertical, 5)
