@@ -944,6 +944,7 @@ struct MemberFeatureView: View {
     @State private var payError = ""
     @State private var creating = false
     @State private var pollTask: Task<Void, Never>?
+    @State private var customCreditsInput = "500"
 
     private func intVal(_ v: Any?) -> Int {
         if let i = v as? Int { return i }
@@ -972,28 +973,69 @@ struct MemberFeatureView: View {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: s) { UIApplication.shared.open(url) }
     }
+    private func customPriceCents(_ n: Int) -> Int {
+        if n <= 100 { return (n * 990 + 50) / 100 }
+        if n <= 500 { return 990 + ((n - 100) * 2910 + 200) / 400 }
+        if n <= 1000 { return 3900 + (n - 500) * 6 }
+        return 6900 + ((n - 1000) * 11 + 1) / 2
+    }
+    private func payPageURL(_ order: [String: Any], channel: String) -> String {
+        let raw = ((order["payment_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if channel == "wechat" && raw.contains("/payments/wechat/index") {
+            return raw.replacingOccurrences(of: "/payments/wechat/index", with: "/payments/wechat/payh5")
+        }
+        return raw
+    }
     private func closePay() {
         pollTask?.cancel(); pollTask = nil
         payPlan = nil; payOrder = nil; payError = ""; payStatusText = ""; creating = false
     }
+    private func openPaySheet(_ plan: [String: Any]) {
+        guard !creating else { return }
+        payPlan = plan
+        payChannel = "alipay"
+        payOrder = nil
+        payError = ""
+        payStatusText = "请选择支付宝或微信支付，再点击下方支付按钮"
+    }
+    private func selectPayChannel(_ channel: String) {
+        guard !creating else { return }
+        pollTask?.cancel(); pollTask = nil
+        payChannel = (channel == "wechat") ? "wechat" : "alipay"
+        payOrder = nil
+        payError = ""
+        payStatusText = "已选择\(payChannel == "wechat" ? "微信支付" : "支付宝")，点击下方按钮继续支付"
+    }
     private func startPay(_ plan: [String: Any], channel: String) {
         guard !creating else { return }
-        payPlan = plan; payChannel = channel; creating = true; payError = ""; payOrder = nil; payStatusText = "正在创建订单…"
+        let target = (channel == "wechat") ? "wechat" : "alipay"
+        payPlan = plan; payChannel = target; creating = true; payError = ""; payOrder = nil
+        payStatusText = "正在创建\(target == "wechat" ? "微信支付" : "支付宝")订单…"
         let code = (plan["code"] as? String) ?? ""
+        let customCredits = intVal(plan["custom_credits"])
         Task { @MainActor in
             do {
-                let r = try await store.voiceApi.createPay(planCode: code, channel: channel)
+                let r = try await store.voiceApi.createPay(planCode: code, channel: target, customCredits: customCredits)
                 payOrder = r
                 creating = false
-                payStatusText = "等待支付…"
-                let url = (r["payment_url"] as? String) ?? ""
-                if !url.isEmpty { openURL(url) } else { payError = "未获取到支付地址"; payStatusText = "" }
+                let deep = target == "wechat" ? (((r["wechat_deeplink"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : ""
+                let page = payPageURL(r, channel: target)
+                let primary = deep.isEmpty ? page : deep
+                if !primary.isEmpty {
+                    openURL(primary)
+                    payStatusText = deep.isEmpty
+                        ? "已打开\(target == "wechat" ? "微信支付" : "支付宝")支付页面，完成支付后积分自动到账"
+                        : "已打开微信支付，完成支付后积分自动到账"
+                } else {
+                    payError = "未获取到支付地址，请重试"
+                    payStatusText = ""
+                }
                 let orderNo = (r["order_no"] as? String) ?? ""
                 if !orderNo.isEmpty { startPolling(orderNo) }
             } catch {
                 creating = false
-                payError = (error as? VoiceApiError)?.message ?? error.localizedDescription
-                payStatusText = "创建订单失败"
+                payError = "创建订单失败：" + ((error as? VoiceApiError)?.message ?? error.localizedDescription)
+                payStatusText = ""
             }
         }
     }
@@ -1117,7 +1159,7 @@ struct MemberFeatureView: View {
                             }
                             Text("✓ 到账 \(planCredits) 积分").font(.system(size: 12)).foregroundColor(AijuTheme.text)
                             if days > 0 { Text("✓ \(days) 天会员权益").font(.system(size: 12)).foregroundColor(AijuTheme.text) }
-                            Button("立即充值") { startPay(p, channel: "alipay") }
+                            Button("立即充值") { openPaySheet(p) }
                                 .buttonStyle(AijuPrimaryButtonStyle()).padding(.top, 3)
                         }
                         .padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard(radius: 16)
@@ -1125,28 +1167,42 @@ struct MemberFeatureView: View {
                     Text(selectedTab == 0 ? "积分可用于生图、配音、视频合成等按次消耗，不改变会员状态。" : "会员到期后恢复普通用户；已到账积分不受影响。")
                         .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("积分流水").font(.system(size: 15, weight: .heavy))
-                        if store.memberLedger.isEmpty {
-                            Text("还没有积分流水。").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
-                        } else {
-                            ForEach(Array(store.memberLedger.prefix(40).enumerated()), id: \.offset) { _, item in
-                                let reason = (item["reason"] as? String) ?? "积分变动"
-                                let delta = intVal(item["delta"])
-                                let balance = intVal(item["balance"])
-                                let created = Int64(intVal(item["created_at"]))
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(reason).font(.system(size: 12)).foregroundColor(AijuTheme.text)
-                                        Text(timeText(created)).font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
-                                    }
-                                    Spacer()
-                                    Text((delta >= 0 ? "+" : "") + "\(delta)").font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(delta >= 0 ? Color(hex: "15803D") : AijuTheme.textSecondary)
-                                    Text("余 \(balance)").font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
-                                }
-                                .padding(.vertical, 5)
+                        Text("自定义充值积分").font(.system(size: 15, weight: .heavy)).foregroundColor(AijuTheme.text)
+                        Text("输入需要充值的积分数量，按积分包阶梯单价自动计算金额。")
+                            .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                        let customCount = Int(customCreditsInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                        let customValid = customCount >= 10 && customCount <= 100000
+                        let customCents = customValid ? customPriceCents(customCount) : 0
+                        TextField("10–100000 积分", text: $customCreditsInput)
+                            .keyboardType(.numberPad)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: customCreditsInput) { newValue in
+                                let digits = String(newValue.filter { $0.isNumber }.prefix(6))
+                                if digits != newValue { customCreditsInput = digits }
+                            }
+                        if customValid {
+                            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                                Text("应付").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
+                                Text(money(customCents)).font(.system(size: 19, weight: .heavy)).foregroundColor(AijuTheme.primary)
                             }
                         }
+                        Button(customValid ? "充值 \(customCount) 积分 · \(money(customCents))" : "请输入 10–100000 积分") {
+                            guard customValid else { return }
+                            openPaySheet([
+                                "code": "custom",
+                                "name": "自定义充值 \(customCount) 积分",
+                                "description": "",
+                                "price_cents": customCents,
+                                "days": 0,
+                                "credits": customCount,
+                                "custom_credits": customCount
+                            ])
+                        }
+                        .buttonStyle(AijuPrimaryButtonStyle())
+                        .disabled(!customValid)
+                        .opacity(customValid ? 1 : 0.5)
+                        Text("阶梯单价与积分包一致：≤100 按 0.099 元/积分；100–500 约 0.073 元/积分；500–1000 约 0.06 元/积分；1000 以上约 0.055 元/积分。")
+                            .font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
                     }.padding(13).frame(maxWidth: .infinity, alignment: .leading).aijuCard()
                     Text("成本价积分：生图 3/张 · 视频 1.3–5.4/秒 · 配音 1/25 字（约 10 积分/分钟） · ASR 1/次 · 文案/剧本 1–4/次 · 复刻拆解 1/次 + 分镜 2/次 · 视频剪辑/修复 1/次 · AI 翻唱 8/次。")
                         .font(.system(size: 10)).foregroundColor(AijuTheme.textSecondary)
@@ -1164,27 +1220,62 @@ struct MemberFeatureView: View {
                 let orderNo = (payOrder?["order_no"] as? String) ?? ""
                 let amount = intVal(payOrder?["amount_cents"] ?? plan["price_cents"])
                 let payUrl = (payOrder?["payment_url"] as? String) ?? ""
+                let orderObj = payOrder ?? [:]
+                let pageUrl = payPageURL(orderObj, channel: payChannel)
+                let wxDeep = ((payOrder?["wechat_deeplink"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let qrCode = (payOrder?["qr_code"] as? String) ?? ""
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("充值 · \(name)").font(.system(size: 19, weight: .heavy))
                         Text("\(planCredits) 积分" + (days > 0 ? " · \(days) 天会员" : "") + " · 应付 \(money(amount))")
                             .font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
                         HStack(spacing: 8) {
-                            ChoiceChipView(label: "支付宝", selected: payChannel == "alipay") { payChannel = "alipay"; startPay(plan, channel: "alipay") }
-                            ChoiceChipView(label: "微信支付", selected: payChannel == "wechat") { payChannel = "wechat"; startPay(plan, channel: "wechat") }
+                            ChoiceChipView(label: "支付宝", selected: payChannel == "alipay") { selectPayChannel("alipay") }
+                            ChoiceChipView(label: "微信支付", selected: payChannel == "wechat") { selectPayChannel("wechat") }
                         }
+                        Button {
+                            startPay(plan, channel: payChannel)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if creating { ProgressView().tint(.white) }
+                                Text(creating ? "正在创建支付订单…" : "使用\(payChannel == "wechat" ? "微信支付" : "支付宝")支付 \(money(amount))")
+                                    .font(.system(size: 14, weight: .bold))
+                            }.frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AijuPrimaryButtonStyle())
+                        .disabled(creating)
                         if !orderNo.isEmpty {
                             Text("订单号 \(orderNo) · \(money(amount))").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
-                        if creating { ProgressView().tint(AijuTheme.primary) }
-                        if !payError.isEmpty { Text("创建订单失败：\(payError)").font(.system(size: 12)).foregroundColor(Color(hex: "B42318")) }
+                        if !payError.isEmpty {
+                            Text(payError).font(.system(size: 12)).foregroundColor(Color(hex: "B42318"))
+                        }
                         if !payStatusText.isEmpty && payError.isEmpty {
                             Text(payStatusText).font(.system(size: 12)).foregroundColor(payStatusText.contains("成功") ? Color(hex: "15803D") : AijuTheme.textSecondary)
                         }
                         if !payUrl.isEmpty && !creating {
-                            Button("打开支付页面") { openURL(payUrl) }.buttonStyle(AijuPrimaryButtonStyle())
+                            Button(payChannel == "wechat" && !wxDeep.isEmpty ? "打开微信支付" : (payChannel == "wechat" ? "打开微信扫码页" : "打开支付宝页面")) {
+                                let target = payChannel == "wechat" && !wxDeep.isEmpty ? wxDeep : pageUrl
+                                openURL(target)
+                            }.buttonStyle(AijuPrimaryButtonStyle())
+                            if payChannel == "wechat" && !wxDeep.isEmpty {
+                                Button("打不开微信？打开微信扫码支付页面") { openURL(pageUrl) }.buttonStyle(AijuOutlineButtonStyle())
+                            }
                             Button("我已完成支付") { manualCheck() }.buttonStyle(AijuOutlineButtonStyle())
                             Button("重新获取支付") { startPay(plan, channel: payChannel) }.buttonStyle(AijuOutlineButtonStyle())
+                        }
+                        if payChannel == "wechat" && !qrCode.isEmpty && !creating, let qrURL = URL(string: qrCode) {
+                            AsyncImage(url: qrURL) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFit().frame(width: 170, height: 170)
+                                } else if phase.error != nil {
+                                    EmptyView()
+                                } else {
+                                    ProgressView().frame(width: 170, height: 170)
+                                }
+                            }
+                            Text("如未跳到微信，可截图二维码，用微信扫一扫 → 相册识别")
+                                .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
                         Text("支付成功后积分会自动到账；若未到账，请点击「我已完成支付」。")
                             .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
