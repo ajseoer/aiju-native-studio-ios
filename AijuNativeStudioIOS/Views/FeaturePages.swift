@@ -143,7 +143,7 @@ struct FeatureScreenView: View {
             case "APP广告", "APP广告代码管理":
                 RealAppAdsFeatureView(onBack: onBack, onShowLogin: onShowLogin)
             case "开户代理":
-                AgentFeatureView(onBack: onBack, onShowLogin: onShowLogin)
+                RealAgentFeatureView(onBack: onBack, onShowLogin: onShowLogin)
             case "AI翻唱工坊":
                 VoiceFeatureView(onBack: onBack, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "AI直播工坊":

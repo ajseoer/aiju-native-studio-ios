@@ -120,7 +120,7 @@ final class StudioStore: ObservableObject {
             "id": p.id, "name": p.name, "display_name": p.name,
             "created": updated, "updated": updated, "nameLocked": true,
             "document": script, "mode": "script", "total": total, "seg": 45, "style": "都市情感",
-            "plan": ["segments": planSegs, "builtAt": updated],
+            "plan": ["segments": planSegs, "builtAt": updated] as [String: Any],
             "app_segments": segArr, "app_characters": charArr, "app_shots": shotArr, "app_video": video
         ]
     }
@@ -818,7 +818,7 @@ final class StudioStore: ObservableObject {
                     "document": currentDoc,
                     "total_seconds": total,
                     "episode_no": 1,
-                    "previous_episodes": [],
+                    "previous_episodes": [[String: Any]](),
                     "instruction": clean,
                     "messages": Array(history),
                     "seg": 15
@@ -922,7 +922,7 @@ final class StudioStore: ObservableObject {
                     self.videoStatus = "正在生成第 \(index + 1)/\(pieces.count) 段…"
                     let payload: [String: Any] = [
                         "prompts": [prompt.isEmpty ? project.name : prompt],
-                        "images": [],
+                        "images": [String](),
                         "seconds": sec,
                         "billing_seconds": sec,
                         "model": model.name,

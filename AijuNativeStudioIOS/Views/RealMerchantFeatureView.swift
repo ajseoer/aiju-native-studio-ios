@@ -214,6 +214,7 @@ struct RealMerchantFeatureView: View {
                 } else {
                     hookValue = ["type": "3秒钩子", "line": hookText, "text": hookText] as [String: Any]
                 }
+                let sellingValue: Any = parsedPoints.isEmpty ? sellingInput : parsedPoints
                 let scriptPayload: [String: Any] = [
                     "task": "merchant_cf_script",
                     "merchant_name": "",
@@ -230,7 +231,7 @@ struct RealMerchantFeatureView: View {
                     "total_seconds": 90,
                     "seconds": 45,
                     "core_points": parsedPoints,
-                    "selling_points": parsedPoints.isEmpty ? sellingInput : parsedPoints,
+                    "selling_points": sellingValue,
                     "hook": hookValue,
                     "notes": sellingInput.isEmpty ? "" : "商品卖点：\(sellingInput)",
                     "image_count": images.count,
@@ -306,6 +307,10 @@ struct RealMerchantFeatureView: View {
                     let narration = seg.voiceover.trimmingCharacters(in: .whitespacesAndNewlines)
                     let rawPrompt = seg.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (seg.summary.isEmpty ? "竖屏9:16电商带货短视频" : seg.summary) : seg.prompt
                     let prompt = narration.isEmpty ? rawPrompt : "<d>[Chinese] \(narration)</d>\n\n\(rawPrompt)"
+                    let segPayload: [String: Any] = [
+                        "summary": seg.summary,
+                        "beats": [["prompt": rawPrompt, "line": narration] as [String: Any]]
+                    ]
                     let payload: [String: Any] = [
                         "prompts": [prompt],
                         "images": imageUrls.isEmpty ? [""] : imageUrls,
@@ -318,7 +323,7 @@ struct RealMerchantFeatureView: View {
                         "billing_seconds": sec,
                         "project_id": jobId,
                         "segment_index": index,
-                        "segments": [["summary": seg.summary, "beats": [["prompt": rawPrompt, "line": narration]]]],
+                        "segments": [segPayload],
                         "client_task_id": "local_\(rfMs())_\(String(UUID().uuidString.prefix(6)).lowercased())"
                     ]
                     let tid = try await api.submitVideo(payload: payload)

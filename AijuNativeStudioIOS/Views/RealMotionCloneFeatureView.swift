@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import AVFoundation
+import CoreMedia
 
 private struct RealCloneSegment: Identifiable {
     let id: String
@@ -268,9 +269,13 @@ struct RealMotionCloneFeatureView: View {
                     let prompt = "【视频复刻｜原片 \(String(format: "%.1f", segStart))-\(String(format: "%.1f", segStart + Double(sec))) 秒】" +
                         (seg.prompt.isEmpty ? (seg.summary.isEmpty ? "人物按参考视频完成动作" : seg.summary) : seg.prompt) +
                         "\n【声音与口型】人物全程不要说话、不要生成台词/对白/旁白/字幕，只做动作。只保留环境声和动作声。"
+                    let segPayload: [String: Any] = [
+                        "summary": seg.summary,
+                        "beats": [["prompt": prompt, "line": ""] as [String: Any]]
+                    ]
                     let payload: [String: Any] = [
                         "prompts": [prompt],
-                        "images": [],
+                        "images": [String](),
                         "character_refs": refUrls,
                         "image_prompt": "参考视频复刻画面，人物使用图1原创角色，保持参考图的长相、发型和服装，竖屏 9:16，真实摄影，无文字、字幕、水印。",
                         "project_id": projectId,
@@ -284,7 +289,7 @@ struct RealMotionCloneFeatureView: View {
                         "narration": "",
                         "model": model.name,
                         "billing_seconds": sec,
-                        "segments": [["summary": seg.summary, "beats": [["prompt": prompt, "line": ""]]]]
+                        "segments": [segPayload]
                     ]
                     let tid = try await api.submitVideo(payload: payload)
                     var done = false
@@ -343,23 +348,30 @@ struct RealMotionCloneFeatureView: View {
                 let planSegs: [[String: Any]] = segments.map { s in
                     ["summary": s.summary, "prompt": s.prompt, "seconds": s.seconds]
                 }
+                let sourcePayload: [String: Any] = [
+                    "name": refVideoName, "url": refVideoUrl, "path": refVideoPath, "seconds": sourceSeconds
+                ]
+                let planPayload: [String: Any] = [
+                    "title": "视频分镜", "seconds": total, "segments": planSegs
+                ]
+                let prodPayload: [String: Any] = [
+                    "video": ["url": merged, "remote": full] as [String: Any],
+                    "job": ["status": "done"] as [String: Any],
+                    "clips": [String: Any]()
+                ]
                 let item: [String: Any] = [
                     "id": projectId,
                     "step": 3,
                     "name": "视频复刻 · \(rfStamp())",
                     "nameLocked": false,
-                    "source": ["name": refVideoName, "url": refVideoUrl, "path": refVideoPath, "seconds": sourceSeconds],
-                    "refs": refImages.map { ["name": $0.name, "url": $0.url] },
+                    "source": sourcePayload,
+                    "refs": refImages.map { ["name": $0.name, "url": $0.url] as [String: Any] },
                     "notes": notes,
                     "analysis": analysis,
-                    "plan": ["title": "视频分镜", "seconds": total, "segments": planSegs],
+                    "plan": planPayload,
                     "segments": segArr,
                     "model": model.name,
-                    "prod": [
-                        "video": ["url": merged, "remote": full],
-                        "job": ["status": "done"],
-                        "clips": [:]
-                    ],
+                    "prod": prodPayload,
                     "updated": now,
                     "archivedAt": now
                 ]

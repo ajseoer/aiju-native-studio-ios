@@ -527,6 +527,26 @@ final class AijuVoiceApi {
         try await requestJSON("/api/admin/app-ads", method: "POST", body: ["config": config], auth: true)
     }
 
+    func agentsList() async throws -> [String: Any] {
+        try await requestJSON("/api/agents/list", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
+    }
+
+    func agentCreate(_ payload: [String: Any]) async throws -> [String: Any] {
+        try await requestJSON("/api/agents/create", method: "POST", body: payload, auth: true)
+    }
+
+    func agentUpdate(_ payload: [String: Any]) async throws -> [String: Any] {
+        try await requestJSON("/api/agents/update", method: "POST", body: payload, auth: true)
+    }
+
+    func agentDelete(id: String) async throws -> [String: Any] {
+        try await requestJSON("/api/agents/delete", method: "POST", body: ["id": id], auth: true)
+    }
+
+    func agentWithdraw(_ payload: [String: Any]) async throws -> [String: Any] {
+        try await requestJSON("/api/agents/withdraw", method: "POST", body: payload, auth: true)
+    }
+
     private func gpuRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
         guard let url = URL(string: base + "/aiju/studio/live-gpu" + path) else { throw VoiceApiError("请求地址错误") }
         var req = URLRequest(url: url)
