@@ -678,13 +678,12 @@ struct VideoStudioFeatureView: View {
     let onOpenFeature: (String) -> Void
 
     private let items: [(String, String, Bool)] = [
-        ("AI 短视频生成", "使用 App 内视频工作台生成视频", true),
         ("图生视频", "图片节点 · 文本节点 · 视频节点 · 成片", false),
-        ("商家带货视频", "商品与脚本 · 卖点分镜 · 生成视频 · 成片", false),
         ("动作复刻", "参考视频 · 视频分镜 · 生成视频 · 成片", false),
         ("画质修复", "选择视频 · 修复设置 · 开始修复 · 成片", false),
         ("智能剪辑", "选择视频 · 剪辑设置 · 开始剪辑 · 成片", false),
-        ("数字人口播", "填写文案 · 选择形象 · 生成视频 · 成片", false)
+        ("数字人口播", "填写文案 · 选择形象 · 生成视频 · 成片", false),
+        ("商家带货视频", "商品与脚本 · 卖点分镜 · 生成视频 · 成片", false)
     ]
 
     var body: some View {
