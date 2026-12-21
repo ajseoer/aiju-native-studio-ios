@@ -296,123 +296,128 @@ struct RealMerchantFeatureView: View {
         statusText = busyLabel
         genTask?.cancel()
         genTask = Task { @MainActor in
-            do {
-                var urls: [String] = []
-                for index in segments.indices {
-                    if Task.isCancelled { return }
-                    let seg = segments[index]
-                    busyLabel = "正在生成第 \(index + 1)/\(segments.count) 段…"
-                    statusText = busyLabel
-                    let sec = max(model.minSec, min(model.maxSec, seg.seconds))
-                    let narration = seg.voiceover.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let rawPrompt = seg.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (seg.summary.isEmpty ? "竖屏9:16电商带货短视频" : seg.summary) : seg.prompt
-                    let prompt = narration.isEmpty ? rawPrompt : "<d>[Chinese] \(narration)</d>\n\n\(rawPrompt)"
-                    let segPayload: [String: Any] = [
-                        "summary": seg.summary,
-                        "beats": [["prompt": rawPrompt, "line": narration] as [String: Any]]
-                    ]
-                    let payload: [String: Any] = [
-                        "prompts": [prompt],
-                        "images": imageUrls.isEmpty ? [""] : imageUrls,
-                        "person_image": "",
-                        "seconds": sec,
-                        "audio_b64": "",
-                        "voice": "",
-                        "narration": String(narration.prefix(4000)),
-                        "model": model.name,
-                        "billing_seconds": sec,
-                        "project_id": jobId,
-                        "segment_index": index,
-                        "segments": [segPayload],
-                        "client_task_id": "local_\(rfMs())_\(String(UUID().uuidString.prefix(6)).lowercased())"
-                    ]
-                    let tid = try await api.submitVideo(payload: payload)
-                    var done = false
-                    var fails = 0
-                    for _ in 0..<120 {
-                        if Task.isCancelled {
-                            await api.cancelVideo(taskId: tid)
-                            return
-                        }
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        let q: [String: Any]
-                        do {
-                            q = try await api.queryVideo(taskId: tid)
-                            fails = 0
-                        } catch {
-                            fails += 1
-                            if fails >= 5 { throw error }
-                            continue
-                        }
-                        let r = rfQueryResult(q)
-                        if r.progress > 0 {
-                            progress = min(99, Int((Double(index) + Double(r.progress) / 100.0) / Double(max(1, segments.count)) * 100))
-                        }
-                        if rfIsDoneStatus(r.status) {
-                            guard !r.url.isEmpty else { throw VoiceApiError("生成完成但没有返回视频地址") }
-                            urls.append(r.url)
-                            if index < segments.count {
-                                segments[index].videoUrl = r.url
-                            }
-                            done = true
-                            break
-                        }
-                        if rfIsFailStatus(r.status) {
-                            throw VoiceApiError(r.error.isEmpty ? "第 \(index + 1) 段生成失败" : r.error)
-                        }
-                        statusText = "第 \(index + 1)/\(segments.count) 段：\(r.error.isEmpty ? "AI 正在生成视频…" : r.error)"
-                    }
-                    if !done { throw VoiceApiError("第 \(index + 1) 段生成超时") }
-                    progress = Int(Double(index + 1) / Double(max(1, segments.count)) * 95)
-                }
-                busyLabel = "分段完成，正在合成成片…"
+            await performGenerateVideo(model: model, imageUrls: imageUrls, jobId: jobId)
+        }
+    }
+
+    @MainActor
+private func performGenerateVideo(model: RealVideoModel, imageUrls: [String], jobId: String) async {
+        do {
+            var urls: [String] = []
+            for index in segments.indices {
+                if Task.isCancelled { return }
+                let seg = segments[index]
+                busyLabel = "正在生成第 \(index + 1)/\(segments.count) 段…"
                 statusText = busyLabel
-                let merged: String
-                if urls.count == 1 {
-                    merged = urls[0]
-                } else {
-                    merged = try await api.mergeVideos(files: urls.map { rfBasename($0) }, projectId: jobId)
-                }
-                let full = rfResolve(merged)
-                finalVideoUrl = full
-                progress = 100
-                busy = false
-                let now = rfMs()
-                let name = scriptTitle.isEmpty ? "商家带货视频 · \(rfStamp())" : scriptTitle
-                let segArr: [[String: Any]] = segments.map { s in
-                    [
-                        "summary": s.summary,
-                        "prompt": s.prompt,
-                        "voiceover": s.voiceover,
-                        "seconds": s.seconds,
-                        "video_url": s.videoUrl
-                    ]
-                }
-                let job: [String: Any] = [
-                    "id": jobId,
-                    "kind": "merchant",
-                    "created": now,
-                    "updated": now,
-                    "status": "done",
-                    "name": name,
-                    "display_name": name,
-                    "script": script,
-                    "video_url": merged,
-                    "url": full,
-                    "total_seconds": segments.reduce(0) { $0 + $1.seconds },
-                    "segments": segArr,
-                    "prod": ["video": ["url": merged, "remote": full]],
-                    "merchant": ["product": product, "name": product, "script": script]
+                let sec = max(model.minSec, min(model.maxSec, seg.seconds))
+                let narration = seg.voiceover.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawPrompt = seg.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (seg.summary.isEmpty ? "竖屏9:16电商带货短视频" : seg.summary) : seg.prompt
+                let prompt = narration.isEmpty ? rawPrompt : "<d>[Chinese] \(narration)</d>\n\n\(rawPrompt)"
+                let segPayload: [String: Any] = [
+                    "summary": seg.summary,
+                    "beats": [["prompt": rawPrompt, "line": narration] as [String: Any]]
                 ]
-                let saved = await rfSaveQuickJob(api, kind: "merchant", job: job)
-                statusText = saved ? "成片已生成，已保存到云端项目管理" : "成片已生成，云端保存失败"
-                toast(statusText)
-            } catch {
-                busy = false
-                busyLabel = ""
-                statusText = "生成失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
-                toast(statusText)
+                let payload: [String: Any] = [
+                    "prompts": [prompt],
+                    "images": imageUrls.isEmpty ? [""] : imageUrls,
+                    "person_image": "",
+                    "seconds": sec,
+                    "audio_b64": "",
+                    "voice": "",
+                    "narration": String(narration.prefix(4000)),
+                    "model": model.name,
+                    "billing_seconds": sec,
+                    "project_id": jobId,
+                    "segment_index": index,
+                    "segments": [segPayload],
+                    "client_task_id": "local_\(rfMs())_\(String(UUID().uuidString.prefix(6)).lowercased())"
+                ]
+                let tid = try await api.submitVideo(payload: payload)
+                var done = false
+                var fails = 0
+                for _ in 0..<120 {
+                    if Task.isCancelled {
+                        await api.cancelVideo(taskId: tid)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    let q: [String: Any]
+                    do {
+                        q = try await api.queryVideo(taskId: tid)
+                        fails = 0
+                    } catch {
+                        fails += 1
+                        if fails >= 5 { throw error }
+                        continue
+                    }
+                    let r = rfQueryResult(q)
+                    if r.progress > 0 {
+                        progress = min(99, Int((Double(index) + Double(r.progress) / 100.0) / Double(max(1, segments.count)) * 100))
+                    }
+                    if rfIsDoneStatus(r.status) {
+                        guard !r.url.isEmpty else { throw VoiceApiError("生成完成但没有返回视频地址") }
+                        urls.append(r.url)
+                        if index < segments.count {
+                            segments[index].videoUrl = r.url
+                        }
+                        done = true
+                        break
+                    }
+                    if rfIsFailStatus(r.status) {
+                        throw VoiceApiError(r.error.isEmpty ? "第 \(index + 1) 段生成失败" : r.error)
+                    }
+                    statusText = "第 \(index + 1)/\(segments.count) 段：\(r.error.isEmpty ? "AI 正在生成视频…" : r.error)"
+                }
+                if !done { throw VoiceApiError("第 \(index + 1) 段生成超时") }
+                progress = Int(Double(index + 1) / Double(max(1, segments.count)) * 95)
             }
+            busyLabel = "分段完成，正在合成成片…"
+            statusText = busyLabel
+            let merged: String
+            if urls.count == 1 {
+                merged = urls[0]
+            } else {
+                merged = try await api.mergeVideos(files: urls.map { rfBasename($0) }, projectId: jobId)
+            }
+            let full = rfResolve(merged)
+            finalVideoUrl = full
+            progress = 100
+            busy = false
+            let now = rfMs()
+            let name = scriptTitle.isEmpty ? "商家带货视频 · \(rfStamp())" : scriptTitle
+            let segArr: [[String: Any]] = segments.map { s in
+                [
+                    "summary": s.summary,
+                    "prompt": s.prompt,
+                    "voiceover": s.voiceover,
+                    "seconds": s.seconds,
+                    "video_url": s.videoUrl
+                ]
+            }
+            let job: [String: Any] = [
+                "id": jobId,
+                "kind": "merchant",
+                "created": now,
+                "updated": now,
+                "status": "done",
+                "name": name,
+                "display_name": name,
+                "script": script,
+                "video_url": merged,
+                "url": full,
+                "total_seconds": segments.reduce(0) { $0 + $1.seconds },
+                "segments": segArr,
+                "prod": ["video": ["url": merged, "remote": full]],
+                "merchant": ["product": product, "name": product, "script": script]
+            ]
+            let saved = await rfSaveQuickJob(api, kind: "merchant", job: job)
+            statusText = saved ? "成片已生成，已保存到云端项目管理" : "成片已生成，云端保存失败"
+            toast(statusText)
+        } catch {
+            busy = false
+            busyLabel = ""
+            statusText = "生成失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+            toast(statusText)
         }
     }
 

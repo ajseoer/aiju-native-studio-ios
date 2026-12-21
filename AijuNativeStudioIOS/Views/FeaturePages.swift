@@ -147,7 +147,7 @@ struct FeatureScreenView: View {
             case "AI翻唱工坊":
                 VoiceFeatureView(onBack: onBack, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "AI直播工坊":
-                LiveFeatureView(onBack: onBack, onNewProject: onNewProject, onShowLogin: onShowLogin)
+                RealLiveFeatureView(onBack: onBack, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "AI视频工坊":
                 VideoStudioFeatureView(onBack: onBack, onOpenTab: onOpenTab, onOpenFeature: onNavigate)
             case "图生视频":

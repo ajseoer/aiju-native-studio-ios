@@ -760,7 +760,7 @@ struct VideoTabView: View {
                     if store.isVideoGenerating {
                         ProgressView().scaleEffect(0.7)
                     }
-                    Text(store.isVideoGenerating ? "正在生成视频…" : "生成视频（本地演示）")
+                    Text(store.isVideoGenerating ? "正在生成视频…" : "生成视频")
                 }
             }
             .buttonStyle(AijuPrimaryButtonStyle())

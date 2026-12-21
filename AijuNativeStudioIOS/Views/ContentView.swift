@@ -177,7 +177,7 @@ struct ContentView: View {
             Button("退出登录", role: .destructive) { store.logout() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("当前为本地演示账号，项目数据保存在本机。接入真实后端后可替换为真实账号体系。")
+            Text("已登录爱剧AI账号，项目数据与网页端云端同步。")
         }
         .alert("删除项目", isPresented: $showDeleteConfirm) {
             Button("删除", role: .destructive) {
@@ -381,9 +381,6 @@ struct ProjectControlCardView: View {
                             Text(project.name + (project.isDemo ? "（内置示例）" : ""))
                         }
                     }
-                    Divider()
-                    Button("＋ 新建项目") { onCreateProject() }
-                    Button("项目管理") { onManage() }
                 } label: {
                     HStack(spacing: 4) {
                         Text(store.currentProject?.name ?? "未选择项目")

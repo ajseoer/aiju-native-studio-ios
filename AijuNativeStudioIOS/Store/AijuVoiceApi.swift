@@ -588,6 +588,88 @@ final class AijuVoiceApi {
         return (r["data"] as? [String: Any]) ?? [:]
     }
 
+    // MARK: - AI 直播工坊（GPU 实况直播 + 实时语音）
+
+    private func dataPayload(_ r: [String: Any]) -> [String: Any] {
+        if let d = r["data"] as? [String: Any] { return d }
+        return r
+    }
+
+    func liveGpuAvatars() async throws -> [[String: Any]] {
+        let r = try await gpuRequest("/avatars")
+        let data = dataPayload(r)
+        return (data["avatars"] as? [[String: Any]]) ?? (r["avatars"] as? [[String: Any]]) ?? []
+    }
+
+    func liveGpuStatus() async throws -> [String: Any] {
+        let r = try await gpuRequest("/status")
+        return dataPayload(r)
+    }
+
+    func liveGpuStart() async throws -> [String: Any] {
+        let r = try await gpuRequest("/start", method: "POST", body: [:])
+        return dataPayload(r)
+    }
+
+    func liveGpuStop() async throws -> [String: Any] {
+        let r = try await gpuRequest("/stop", method: "POST", body: [:])
+        return dataPayload(r)
+    }
+
+    func liveSettings() async throws -> [String: Any] {
+        let r = try await gpuRequest("/settings")
+        return dataPayload(r)
+    }
+
+    func liveSaveSettings(_ settings: [String: Any]) async throws -> [String: Any] {
+        let r = try await gpuRequest("/settings", method: "POST", body: ["settings": settings])
+        return dataPayload(r)
+    }
+
+    func liveScriptAction(_ action: String) async throws -> [String: Any] {
+        let r = try await gpuRequest("/script/" + action, method: "POST", body: [:])
+        return dataPayload(r)
+    }
+
+    private func liveApiRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        guard let url = URL(string: base + "/aiju/studio/live-api" + path) else { throw VoiceApiError("请求地址错误") }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("aiju-live-9f3c7b1e", forHTTPHeaderField: "X-Live-Token")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body = body {
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if status >= 400 || obj?["ok"] as? Bool == false {
+            throw VoiceApiError(errorMessage(obj, status), status)
+        }
+        guard let obj = obj else { throw VoiceApiError("服务器返回为空（HTTP \(status)）", status) }
+        return obj
+    }
+
+    func liveStatus() async throws -> [String: Any] {
+        let r = try await liveApiRequest("/status")
+        return dataPayload(r)
+    }
+
+    func liveSpeak(text: String, voice: String) async throws -> [String: Any] {
+        let r = try await liveApiRequest("/speak", method: "POST", body: ["text": text, "voice": voice])
+        return dataPayload(r)
+    }
+
+    func liveInterrupt() async throws -> [String: Any] {
+        let r = try await liveApiRequest("/interrupt", method: "POST", body: [:])
+        return dataPayload(r)
+    }
+
+    func liveStreamURL() -> String {
+        "\(base)/aiju/studio/live-api/stream.mp4?t=\(Int(Date().timeIntervalSince1970 * 1000))"
+    }
+
     private func decodeSongs(_ raw: Any) -> [VoiceSong] {
         if let s = raw as? String {
             guard let data = s.data(using: .utf8) else { return [] }

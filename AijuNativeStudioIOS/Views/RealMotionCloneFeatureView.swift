@@ -257,136 +257,141 @@ struct RealMotionCloneFeatureView: View {
         statusText = busyLabel
         genTask?.cancel()
         genTask = Task { @MainActor in
-            do {
-                var urls: [String] = []
-                var segStart = 0.0
-                for index in segments.indices {
-                    if Task.isCancelled { return }
-                    let seg = segments[index]
-                    let sec = max(model.minSec, min(model.maxSec, seg.seconds))
-                    busyLabel = "正在生成第 \(index + 1)/\(segments.count) 段…"
-                    statusText = busyLabel
-                    let prompt = "【视频复刻｜原片 \(String(format: "%.1f", segStart))-\(String(format: "%.1f", segStart + Double(sec))) 秒】" +
-                        (seg.prompt.isEmpty ? (seg.summary.isEmpty ? "人物按参考视频完成动作" : seg.summary) : seg.prompt) +
-                        "\n【声音与口型】人物全程不要说话、不要生成台词/对白/旁白/字幕，只做动作。只保留环境声和动作声。"
-                    let segPayload: [String: Any] = [
-                        "summary": seg.summary,
-                        "beats": [["prompt": prompt, "line": ""] as [String: Any]]
-                    ]
-                    let payload: [String: Any] = [
-                        "prompts": [prompt],
-                        "images": [String](),
-                        "character_refs": refUrls,
-                        "image_prompt": "参考视频复刻画面，人物使用图1原创角色，保持参考图的长相、发型和服装，竖屏 9:16，真实摄影，无文字、字幕、水印。",
-                        "project_id": projectId,
-                        "source_url": sourceUrl,
-                        "source_seconds": sourceSeconds,
-                        "source_times": [segStart],
-                        "compose_frames": true,
-                        "seconds": sec,
-                        "audio_b64": "",
-                        "voice": "",
-                        "narration": "",
-                        "model": model.name,
-                        "billing_seconds": sec,
-                        "segments": [segPayload]
-                    ]
-                    let tid = try await api.submitVideo(payload: payload)
-                    var done = false
-                    var fails = 0
-                    for _ in 0..<120 {
-                        if Task.isCancelled { await api.cancelVideo(taskId: tid); return }
-                        try? await Task.sleep(nanoseconds: 3_000_000_000)
-                        let q: [String: Any]
-                        do {
-                            q = try await api.queryVideo(taskId: tid)
-                            fails = 0
-                        } catch {
-                            fails += 1
-                            if fails >= 5 { throw error }
-                            continue
-                        }
-                        let r = rfQueryResult(q)
-                        if r.progress > 0 {
-                            progress = min(99, Int((Double(index) + Double(r.progress) / 100.0) / Double(max(1, segments.count)) * 100))
-                        }
-                        if rfIsDoneStatus(r.status) {
-                            guard !r.url.isEmpty else { throw VoiceApiError("生成完成但没有返回视频地址") }
-                            urls.append(r.url)
-                            if index < segments.count { segments[index].videoUrl = r.url }
-                            done = true
-                            break
-                        }
-                        if rfIsFailStatus(r.status) {
-                            throw VoiceApiError(r.error.isEmpty ? "第 \(index + 1) 段生成失败" : r.error)
-                        }
-                        statusText = "第 \(index + 1)/\(segments.count) 段：AI 正在生成视频…"
-                    }
-                    if !done { throw VoiceApiError("第 \(index + 1) 段生成超时") }
-                    segStart += Double(sec)
-                    progress = Int(Double(index + 1) / Double(max(1, segments.count)) * 95)
-                }
-                busyLabel = "全部分段完成，正在合成成片…"
+            await performStartGenerate(model: model, sourceUrl: sourceUrl, refUrls: refUrls)
+        }
+    }
+
+    @MainActor
+private func performStartGenerate(model: RealVideoModel, sourceUrl: String, refUrls: [String]) async {
+        do {
+            var urls: [String] = []
+            var segStart = 0.0
+            for index in segments.indices {
+                if Task.isCancelled { return }
+                let seg = segments[index]
+                let sec = max(model.minSec, min(model.maxSec, seg.seconds))
+                busyLabel = "正在生成第 \(index + 1)/\(segments.count) 段…"
                 statusText = busyLabel
-                let merged: String
-                if urls.count == 1 {
-                    merged = urls[0]
-                } else {
-                    merged = try await api.mergeVideos(files: urls.map { rfBasename($0) }, audioUrl: refVideoUrl, projectId: projectId)
-                }
-                let full = rfResolve(merged)
-                finalVideoUrl = full
-                progress = 100
-                busy = false
-                let now = rfMs()
-                let total = segments.reduce(0) { $0 + $1.seconds }
-                let segArr: [[String: Any]] = segments.map { s in
-                    [
-                        "summary": s.summary, "prompt": s.prompt, "seconds": s.seconds, "video_url": s.videoUrl
-                    ]
-                }
-                let planSegs: [[String: Any]] = segments.map { s in
-                    ["summary": s.summary, "prompt": s.prompt, "seconds": s.seconds]
-                }
-                let sourcePayload: [String: Any] = [
-                    "name": refVideoName, "url": refVideoUrl, "path": refVideoPath, "seconds": sourceSeconds
+                let prompt = "【视频复刻｜原片 \(String(format: "%.1f", segStart))-\(String(format: "%.1f", segStart + Double(sec))) 秒】" +
+                    (seg.prompt.isEmpty ? (seg.summary.isEmpty ? "人物按参考视频完成动作" : seg.summary) : seg.prompt) +
+                    "\n【声音与口型】人物全程不要说话、不要生成台词/对白/旁白/字幕，只做动作。只保留环境声和动作声。"
+                let segPayload: [String: Any] = [
+                    "summary": seg.summary,
+                    "beats": [["prompt": prompt, "line": ""] as [String: Any]]
                 ]
-                let planPayload: [String: Any] = [
-                    "title": "视频分镜", "seconds": total, "segments": planSegs
-                ]
-                let prodPayload: [String: Any] = [
-                    "video": ["url": merged, "remote": full] as [String: Any],
-                    "job": ["status": "done"] as [String: Any],
-                    "clips": [String: Any]()
-                ]
-                let item: [String: Any] = [
-                    "id": projectId,
-                    "step": 3,
-                    "name": "视频复刻 · \(rfStamp())",
-                    "nameLocked": false,
-                    "source": sourcePayload,
-                    "refs": refImages.map { ["name": $0.name, "url": $0.url] as [String: Any] },
-                    "notes": notes,
-                    "analysis": analysis,
-                    "plan": planPayload,
-                    "segments": segArr,
+                let payload: [String: Any] = [
+                    "prompts": [prompt],
+                    "images": [String](),
+                    "character_refs": refUrls,
+                    "image_prompt": "参考视频复刻画面，人物使用图1原创角色，保持参考图的长相、发型和服装，竖屏 9:16，真实摄影，无文字、字幕、水印。",
+                    "project_id": projectId,
+                    "source_url": sourceUrl,
+                    "source_seconds": sourceSeconds,
+                    "source_times": [segStart],
+                    "compose_frames": true,
+                    "seconds": sec,
+                    "audio_b64": "",
+                    "voice": "",
+                    "narration": "",
                     "model": model.name,
-                    "prod": prodPayload,
-                    "updated": now,
-                    "archivedAt": now
+                    "billing_seconds": sec,
+                    "segments": [segPayload]
                 ]
-                let saved = await rfSaveCloudArray(api, key: "aiju_video_replica_projects", item: item)
-                if let d = try? JSONSerialization.data(withJSONObject: item), let s = String(data: d, encoding: .utf8) {
-                    _ = try? await api.userDataSave(data: ["aiju_video_replica_state": s])
+                let tid = try await api.submitVideo(payload: payload)
+                var done = false
+                var fails = 0
+                for _ in 0..<120 {
+                    if Task.isCancelled { await api.cancelVideo(taskId: tid); return }
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    let q: [String: Any]
+                    do {
+                        q = try await api.queryVideo(taskId: tid)
+                        fails = 0
+                    } catch {
+                        fails += 1
+                        if fails >= 5 { throw error }
+                        continue
+                    }
+                    let r = rfQueryResult(q)
+                    if r.progress > 0 {
+                        progress = min(99, Int((Double(index) + Double(r.progress) / 100.0) / Double(max(1, segments.count)) * 100))
+                    }
+                    if rfIsDoneStatus(r.status) {
+                        guard !r.url.isEmpty else { throw VoiceApiError("生成完成但没有返回视频地址") }
+                        urls.append(r.url)
+                        if index < segments.count { segments[index].videoUrl = r.url }
+                        done = true
+                        break
+                    }
+                    if rfIsFailStatus(r.status) {
+                        throw VoiceApiError(r.error.isEmpty ? "第 \(index + 1) 段生成失败" : r.error)
+                    }
+                    statusText = "第 \(index + 1)/\(segments.count) 段：AI 正在生成视频…"
                 }
-                statusText = saved ? "成片已生成，已保存到云端项目管理" : "成片已生成，云端保存失败"
-                toast(statusText)
-            } catch {
-                busy = false
-                busyLabel = ""
-                statusText = "生成失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
-                toast(statusText)
+                if !done { throw VoiceApiError("第 \(index + 1) 段生成超时") }
+                segStart += Double(sec)
+                progress = Int(Double(index + 1) / Double(max(1, segments.count)) * 95)
             }
+            busyLabel = "全部分段完成，正在合成成片…"
+            statusText = busyLabel
+            let merged: String
+            if urls.count == 1 {
+                merged = urls[0]
+            } else {
+                merged = try await api.mergeVideos(files: urls.map { rfBasename($0) }, audioUrl: refVideoUrl, projectId: projectId)
+            }
+            let full = rfResolve(merged)
+            finalVideoUrl = full
+            progress = 100
+            busy = false
+            let now = rfMs()
+            let total = segments.reduce(0) { $0 + $1.seconds }
+            let segArr: [[String: Any]] = segments.map { s in
+                [
+                    "summary": s.summary, "prompt": s.prompt, "seconds": s.seconds, "video_url": s.videoUrl
+                ]
+            }
+            let planSegs: [[String: Any]] = segments.map { s in
+                ["summary": s.summary, "prompt": s.prompt, "seconds": s.seconds]
+            }
+            let sourcePayload: [String: Any] = [
+                "name": refVideoName, "url": refVideoUrl, "path": refVideoPath, "seconds": sourceSeconds
+            ]
+            let planPayload: [String: Any] = [
+                "title": "视频分镜", "seconds": total, "segments": planSegs
+            ]
+            let prodPayload: [String: Any] = [
+                "video": ["url": merged, "remote": full] as [String: Any],
+                "job": ["status": "done"] as [String: Any],
+                "clips": [String: Any]()
+            ]
+            let item: [String: Any] = [
+                "id": projectId,
+                "step": 3,
+                "name": "视频复刻 · \(rfStamp())",
+                "nameLocked": false,
+                "source": sourcePayload,
+                "refs": refImages.map { ["name": $0.name, "url": $0.url] as [String: Any] },
+                "notes": notes,
+                "analysis": analysis,
+                "plan": planPayload,
+                "segments": segArr,
+                "model": model.name,
+                "prod": prodPayload,
+                "updated": now,
+                "archivedAt": now
+            ]
+            let saved = await rfSaveCloudArray(api, key: "aiju_video_replica_projects", item: item)
+            if let d = try? JSONSerialization.data(withJSONObject: item), let s = String(data: d, encoding: .utf8) {
+                _ = try? await api.userDataSave(data: ["aiju_video_replica_state": s])
+            }
+            statusText = saved ? "成片已生成，已保存到云端项目管理" : "成片已生成，云端保存失败"
+            toast(statusText)
+        } catch {
+            busy = false
+            busyLabel = ""
+            statusText = "生成失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+            toast(statusText)
         }
     }
 
