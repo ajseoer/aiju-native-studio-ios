@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Combine
 import AVKit
 import AVFoundation
@@ -8,6 +9,7 @@ struct ConversationCardView: View {
     @Binding var prompt: String
     @Binding var selectedStyle: String
     @Binding var totalSeconds: Int
+    var wide: Bool = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -19,6 +21,13 @@ struct ConversationCardView: View {
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(AijuTheme.text)
                 Spacer()
+            }
+
+            if wide {
+                Text("写场景、对白、镜头，直接形成短剧剧本 · AI 导演 Agent（云端模型）")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(AijuTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // 上：输出面板（导演 Agent + 消息区）
@@ -353,6 +362,7 @@ struct HomeAdBannerView: View {
     @EnvironmentObject var store: StudioStore
     let isAdmin: Bool
     let onOpenSettings: () -> Void
+    var wide: Bool = false
     @Environment(\.openURL) private var openURL
 
     private func bannerText(_ key: String, _ fallback: String) -> String {
@@ -364,64 +374,186 @@ struct HomeAdBannerView: View {
         let title = bannerText("title", "爱剧-APP下载")
         let cta = bannerText("cta", "立即下载")
         let link = bannerText("link", "https://ainiseo.com/aiju/studio/app")
-        ZStack(alignment: .top) {
-            Button {
-                if let url = URL(string: link) { openURL(url) }
-            } label: {
-                HStack(spacing: 9) {
-                    Text("爱")
-                        .font(.system(size: 20, weight: .heavy))
-                        .foregroundColor(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Color(hex: "E8661C"))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .heavy))
-                        .foregroundColor(AijuTheme.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(cta)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(Color(hex: "E8661C"))
-                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 58)
-                .background(Color(hex: "FFFDF9"))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.14), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: Color(hex: "50371C").opacity(0.18), radius: 8, y: 4)
-            }
-            .buttonStyle(.plain)
-            HStack {
-                Text("广告")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color(hex: "2A2521"))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                Spacer()
-                if isAdmin {
-                    Button(action: onOpenSettings) {
-                        Text("设置")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(Color(hex: "5F4B3B"))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color(hex: "F1EDE5"))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.12), lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        if wide {
+            ZStack(alignment: .top) {
+                Button {
+                    if let url = URL(string: link) { openURL(url) }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("爱")
+                            .font(.system(size: 18, weight: .heavy))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color(hex: "E8661C"))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(title)
+                                .font(.system(size: 13, weight: .heavy))
+                                .foregroundColor(AijuTheme.text)
+                                .lineLimit(1)
+                            Text("解锁全部 AI 工坊、4K 导出与无限次生成")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(AijuTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Text(cta)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color(hex: "E8661C"))
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+                    .background(Color(hex: "FFFDF9"))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.14), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: Color(hex: "50371C").opacity(0.14), radius: 5, y: 2)
                 }
+                .buttonStyle(.plain)
+                HStack {
+                    Text("广告")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color(hex: "2A2521"))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Spacer()
+                    if isAdmin {
+                        Button(action: onOpenSettings) {
+                            Text("设置")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(Color(hex: "5F4B3B"))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color(hex: "F1EDE5"))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.12), lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .offset(y: -7)
             }
-            .padding(.horizontal, 16)
-            .offset(y: -8)
+        } else {
+            ZStack(alignment: .top) {
+                Button {
+                    if let url = URL(string: link) { openURL(url) }
+                } label: {
+                    HStack(spacing: 9) {
+                        Text("爱")
+                            .font(.system(size: 20, weight: .heavy))
+                            .foregroundColor(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color(hex: "E8661C"))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        Text(title)
+                            .font(.system(size: 13.5, weight: .heavy))
+                            .foregroundColor(AijuTheme.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(cta)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: "E8661C"))
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 58)
+                    .background(Color(hex: "FFFDF9"))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.14), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: Color(hex: "50371C").opacity(0.18), radius: 8, y: 4)
+                }
+                .buttonStyle(.plain)
+                HStack {
+                    Text("广告")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(hex: "2A2521"))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Spacer()
+                    if isAdmin {
+                        Button(action: onOpenSettings) {
+                            Text("设置")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "5F4B3B"))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color(hex: "F1EDE5"))
+                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.12), lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .offset(y: -8)
+            }
         }
+    }
+}
+
+struct WideQuickLinksView: View {
+    let isAdmin: Bool
+    let onQuickAction: (String) -> Void
+
+    var body: some View {
+        let items: [(display: String, action: String)] = {
+            var list: [(String, String)] = [
+                ("AI翻唱工坊", "AI翻唱工坊"),
+                ("AI直播工坊", "AI直播工坊"),
+                ("AI视频工坊", "AI视频工坊"),
+                ("项目管理", "项目管理")
+            ]
+            if isAdmin { list.append(("API 模型配置", "API模型配置")) }
+            return list
+        }()
+
+        HStack(spacing: 2) {
+            Text("快捷功能")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(AijuTheme.textSecondary)
+                .fixedSize()
+            Rectangle()
+                .fill(AijuTheme.line.opacity(0.5))
+                .frame(width: 1, height: 18)
+                .padding(.horizontal, 4)
+            ForEach(items, id: \.display) { item in
+                Button {
+                    onQuickAction(item.action)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(item.display)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(AijuTheme.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        if item.display == "AI视频工坊" {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundColor(AijuTheme.textSecondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .background(AijuTheme.surface)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.4), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
     }
 }
 
