@@ -529,6 +529,10 @@ final class AijuVoiceApi {
         try await requestJSON("/api/admin/app-ads", method: "POST", body: ["config": config], auth: true)
     }
 
+    func publicAppAdsBanner() async throws -> [String: Any] {
+        try await requestJSON("/api/public/app-ads/banner", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: false)
+    }
+
     func agentsList() async throws -> [String: Any] {
         try await requestJSON("/api/agents/list", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
     }

@@ -16,46 +16,31 @@ struct ConversationCardView: View {
                     .fill(AijuTheme.green)
                     .frame(width: 8, height: 8)
                 Text("创作对话")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 17, weight: .bold))
                     .foregroundColor(AijuTheme.text)
                 Spacer()
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(AijuTheme.green)
-                        .frame(width: 6, height: 6)
-                    Text(store.isStreaming ? "生成中…" : "云端已同步")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(AijuTheme.green)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(AijuTheme.greenSoft)
-                .clipShape(Capsule())
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            // 上：输出面板（导演 Agent + 消息区）
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("导演 Agent")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(AijuTheme.textSecondary)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(Color(hex: "9E4D20"))
                     Spacer()
                     Button("重来") {
                         store.resetAgentConversation()
                         if !store.isStreaming { prompt = "" }
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(AijuTheme.textSecondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Color(hex: "5F4B3B"))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
                     .background(AijuTheme.surface)
-                    .overlay(Capsule().stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
+                    .overlay(Capsule().stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
                     .clipShape(Capsule())
                     .buttonStyle(.plain)
                     .disabled(store.isStreaming)
-                }
-
-                ForEach(store.agentMessages) { message in
-                    AgentBubbleView(message: message)
                 }
 
                 if store.isStreaming {
@@ -64,6 +49,28 @@ struct ConversationCardView: View {
                         .tint(AijuTheme.primary)
                 }
 
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(store.agentMessages) { message in
+                        AgentBubbleView(
+                            message: message,
+                            onEdit: (store.isLoggedIn && !store.isStreaming) ? { prompt = message.content } : nil
+                        )
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(Color(hex: "FFFDF8").opacity(0.84))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.10), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color(hex: "3D2716").opacity(0.05), radius: 4, y: 2)
+
+            // 下：输入面板（输入框 -> 风格/时长/发送 -> AI 灵感提示）
+            VStack(spacing: 8) {
                 AijuTextEditor(
                     text: $prompt,
                     placeholder: "写清：主角是谁 + 遇到什么困境 + 想要的反转。\n也可以点下方 AI 灵感提示，直接填入或修改后发送。",
@@ -72,7 +79,7 @@ struct ConversationCardView: View {
                 .disabled(!store.isLoggedIn || store.isStreaming)
                 .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.65)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     PickerBoxView(
                         selectedValue: selectedStyle,
                         options: PromptLibrary.styles.map { PickerOption(value: $0, label: $0) },
@@ -82,7 +89,7 @@ struct ConversationCardView: View {
                         }
                     )
                     .disabled(!store.isLoggedIn || store.isStreaming)
-                    .frame(maxWidth: 105)
+                    .frame(maxWidth: .infinity)
 
                     PickerBoxView(
                         selectedValue: String(totalSeconds),
@@ -94,7 +101,7 @@ struct ConversationCardView: View {
                         }
                     )
                     .disabled(!store.isLoggedIn || store.isStreaming)
-                    .frame(maxWidth: 130)
+                    .frame(maxWidth: .infinity)
 
                     if store.isStreaming {
                         Button("停止") {
@@ -102,9 +109,8 @@ struct ConversationCardView: View {
                         }
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(AijuTheme.primary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AijuTheme.primary.opacity(0.5), lineWidth: 1))
+                        .frame(width: 104, height: 46)
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.primary.opacity(0.5), lineWidth: 1))
                         .buttonStyle(.plain)
                     } else {
                         Button {
@@ -113,17 +119,16 @@ struct ConversationCardView: View {
                             store.submitPrompt(prompt: text, style: selectedStyle, totalSeconds: totalSeconds)
                             prompt = ""
                         } label: {
-                            Text("发送")
-                                .font(.system(size: 14, weight: .bold))
+                            Text("➤ 发送")
+                                .font(.system(size: 13, weight: .heavy))
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 11)
+                                .frame(width: 104, height: 46)
                                 .background(AijuTheme.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(!store.isLoggedIn || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .opacity(store.isLoggedIn && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.45)
+                        .disabled(!store.isLoggedIn || store.isStreaming)
+                        .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.45)
                     }
                 }
 
@@ -131,6 +136,7 @@ struct ConversationCardView: View {
                     Text("游客模式：登录后可填写想法、选择风格与单集时长并使用 AI 生成。")
                         .font(.system(size: 11))
                         .foregroundColor(AijuTheme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 IdeaSuggestionsPanelView(
@@ -145,10 +151,11 @@ struct ConversationCardView: View {
                     }
                 )
             }
-            .padding(10)
-            .background(AijuTheme.surface)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(hex: "FFFDF8").opacity(0.30))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.09), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .padding(12)
         .aijuCard(color: AijuTheme.chatBg, radius: 18, borderColor: AijuTheme.primaryDark.opacity(0.12))
@@ -156,14 +163,16 @@ struct ConversationCardView: View {
 }
 
 struct AgentBubbleView: View {
+    @EnvironmentObject var store: StudioStore
     let message: AgentMessage
+    var onEdit: (() -> Void)? = nil
 
     var body: some View {
         if message.role == "user" {
             HStack {
                 Spacer(minLength: 36)
                 Text(message.content)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundColor(Color(hex: "7A2308"))
                     .padding(.horizontal, 11)
                     .padding(.vertical, 9)
@@ -171,36 +180,62 @@ struct AgentBubbleView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("导演")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(Color(hex: "7A2308"))
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 2)
                     .background(AijuTheme.primarySoft.opacity(0.85))
                     .clipShape(Capsule())
-                VStack(alignment: .leading, spacing: 5) {
-                    if message.streaming {
-                        HStack(spacing: 5) {
-                            ProgressView().scaleEffect(0.55)
-                            Text("Agent 正在生成…")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(AijuTheme.primary)
-                        }
+                if message.streaming {
+                    HStack(spacing: 5) {
+                        ProgressView().scaleEffect(0.55)
+                        Text("Agent 正在生成…")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AijuTheme.primary)
                     }
-                    Text(message.content)
-                        .font(.system(size: 13))
-                        .foregroundColor(AijuTheme.text)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AijuTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                Text(message.content)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Color(hex: "2F231A"))
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 7) {
+                    Spacer()
+                    Button("复制") {
+                        UIPasteboard.general.string = message.content
+                        store.showToast("已复制")
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(Color(hex: "5A4636"))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.85))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .buttonStyle(.plain)
+                    if let onEdit = onEdit {
+                        Button("编辑") { onEdit() }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(Color(hex: "5A4636"))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.85))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 3)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(hex: "FFFDF9"))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.12), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color(hex: "3D2716").opacity(0.05), radius: 4, y: 2)
         }
     }
 }
@@ -210,8 +245,7 @@ struct IdeaSuggestionsPanelView: View {
     let onPick: (String) -> Void
 
     @State private var batchIndex = 0
-    @State private var autoPlay = true
-    @State private var currentPage = 0
+    @State private var currentIndex = 0
     private let timer = Timer.publish(every: 4.5, on: .main, in: .common).autoconnect()
 
     private var prompts: [String] {
@@ -219,104 +253,195 @@ struct IdeaSuggestionsPanelView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Text("✦")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(AijuTheme.primary)
-                Text("AI 灵感提示 · 点击填入")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(AijuTheme.text)
+        VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Text("✦ AI 灵感提示 · 点击填入")
+                    .font(.system(size: 11.5, weight: .heavy))
+                    .foregroundColor(Color(hex: "9A481C"))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 4)
                 Text(style)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(hex: "7A2308"))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(AijuTheme.primarySoft)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(Color(hex: "79563D"))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.75))
+                    .overlay(Capsule().stroke(Color(hex: "C4662F").opacity(0.2), lineWidth: 1))
                     .clipShape(Capsule())
                     .lineLimit(1)
+                Spacer(minLength: 4)
                 Button("↻ 换一批") {
                     let count = PromptLibrary.batchCount(style)
                     batchIndex = count > 0 ? (batchIndex + 1) % count : 0
-                    currentPage = 0
+                    currentIndex = 0
                 }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(AijuTheme.primary)
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundColor(Color(hex: "5F4B3B"))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color(hex: "FFFDF9"))
+                .overlay(Capsule().stroke(Color(hex: "704F32").opacity(0.2), lineWidth: 1))
+                .clipShape(Capsule())
                 .buttonStyle(.plain)
             }
 
-            TabView(selection: $currentPage) {
-                ForEach(prompts.indices, id: \.self) { index in
-                    let text = prompts[index]
-                    Button {
-                        onPick(text)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(text)
-                                .font(.system(size: 12))
-                                .foregroundColor(AijuTheme.text)
-                                .lineLimit(3)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
-                            ZStack {
-                                Circle()
-                                    .fill(AijuTheme.primarySoft)
-                                    .frame(width: 30, height: 30)
-                                Text("↗")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundColor(Color(hex: "7A2308"))
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(prompts.enumerated()), id: \.offset) { index, text in
+                            Button {
+                                onPick(text)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(text)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(Color(hex: "33261C"))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 2)
+                                    ZStack {
+                                        Circle()
+                                            .fill(AijuTheme.primarySoft)
+                                            .frame(width: 26, height: 26)
+                                        Text("↗")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(Color(hex: "7A2308"))
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(width: 285, height: 46, alignment: .leading)
+                                .background(Color(hex: "FFFEFB"))
+                                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color(hex: "704F32").opacity(0.18), lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .shadow(color: Color(hex: "3D2716").opacity(0.04), radius: 2, y: 1)
                             }
+                            .buttonStyle(.plain)
+                            .id(index)
                         }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-                        .background(AijuTheme.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AijuTheme.line.opacity(0.7), lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .padding(.horizontal, 1)
                     }
-                    .buttonStyle(.plain)
-                    .tag(index)
+                    .padding(.vertical, 2)
                 }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 100)
-            .onChange(of: style) { _ in
-                batchIndex = 0
-                currentPage = 0
-            }
-            .onChange(of: batchIndex) { _ in
-                currentPage = 0
-            }
-            .onReceive(timer) { _ in
-                guard autoPlay, prompts.count > 1 else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    currentPage = (currentPage + 1) % prompts.count
+                .frame(height: 50)
+                .onReceive(timer) { _ in
+                    guard prompts.count > 1 else { return }
+                    currentIndex = (currentIndex + 1) % prompts.count
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(currentIndex, anchor: .leading)
+                    }
                 }
-            }
-
-            HStack(spacing: 5) {
-                ForEach(prompts.indices, id: \.self) { index in
-                    Circle()
-                        .fill(index == currentPage ? AijuTheme.primary : AijuTheme.line)
-                        .frame(width: index == currentPage ? 6 : 4, height: index == currentPage ? 6 : 4)
-                }
-                Spacer()
-                Button(autoPlay ? "自动播放中 · 点此暂停" : "已暂停 · 点此自动播放") {
-                    autoPlay.toggle()
-                }
-                .font(.system(size: 11))
-                .foregroundColor(AijuTheme.textSecondary)
-                .buttonStyle(.plain)
             }
         }
-        .padding(10)
-        .background(AijuTheme.surface)
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color(hex: "FFDDC2"), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.clear)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "C4662F").opacity(0.16), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onChange(of: style) { _ in
+            batchIndex = 0
+            currentIndex = 0
+        }
+        .onChange(of: batchIndex) { _ in
+            currentIndex = 0
+        }
+    }
+}
+
+struct HomeAdBannerView: View {
+    @EnvironmentObject var store: StudioStore
+    let isAdmin: Bool
+    let onOpenSettings: () -> Void
+    @Environment(\.openURL) private var openURL
+
+    private func bannerText(_ key: String, _ fallback: String) -> String {
+        let v = (store.homeBanner[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.isEmpty ? fallback : v
+    }
+
+    var body: some View {
+        let title = bannerText("title", "爱剧-APP下载")
+        let cta = bannerText("cta", "立即下载")
+        let link = bannerText("link", "https://ainiseo.com/aiju/studio/app")
+        ZStack(alignment: .top) {
+            Button {
+                if let url = URL(string: link) { openURL(url) }
+            } label: {
+                HStack(spacing: 9) {
+                    Text("爱")
+                        .font(.system(size: 20, weight: .heavy))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color(hex: "E8661C"))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .heavy))
+                        .foregroundColor(AijuTheme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(cta)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color(hex: "E8661C"))
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 58)
+                .background(Color(hex: "FFFDF9"))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.14), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: Color(hex: "50371C").opacity(0.18), radius: 8, y: 4)
+            }
+            .buttonStyle(.plain)
+            HStack {
+                Text("广告")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(hex: "2A2521"))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Spacer()
+                if isAdmin {
+                    Button(action: onOpenSettings) {
+                        Text("设置")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(Color(hex: "5F4B3B"))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color(hex: "F1EDE5"))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.12), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .offset(y: -8)
+        }
+    }
+}
+
+struct HomeSyncStatusPillView: View {
+    let loggedIn: Bool
+    let isStreaming: Bool
+
+    var body: some View {
+        let label = isStreaming ? "生成中…" : (loggedIn ? "云端已同步" : "游客模式")
+        HStack(spacing: 5) {
+            Circle()
+                .fill(loggedIn || isStreaming ? AijuTheme.green : AijuTheme.textSecondary)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Color(hex: "374151"))
+        }
+        .frame(height: 30)
+        .padding(.horizontal, 11)
+        .background(Color.white.opacity(0.94))
+        .overlay(Capsule().stroke(Color(hex: "E5E7EB"), lineWidth: 1))
+        .clipShape(Capsule())
+        .shadow(color: Color(hex: "101828").opacity(0.10), radius: 4, y: 2)
     }
 }
 
@@ -338,18 +463,21 @@ struct CreationStudioCardView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(AijuTheme.green)
-                    .frame(width: 8, height: 8)
-                Text("创作台")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(AijuTheme.text)
-                Text("方案与分镜 · 文稿 \(chars) 字")
-                    .font(.system(size: 11))
-                    .foregroundColor(AijuTheme.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(AijuTheme.green)
+                            .frame(width: 8, height: 8)
+                        Text("创作台")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(AijuTheme.text)
+                    }
+                    Text("方案与分镜 · 文稿 \(chars) 字")
+                        .font(.system(size: 11))
+                        .foregroundColor(AijuTheme.textSecondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 HStack(spacing: 2) {
                     Button {
@@ -406,15 +534,15 @@ struct CreationStudioCardView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!store.isLoggedIn || segments.isEmpty || store.isStreaming)
-                    .opacity(store.isLoggedIn && !segments.isEmpty && !store.isStreaming ? 1 : 0.45)
+                    .disabled(!store.isLoggedIn || store.isStreaming)
+                    .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.45)
                     Text("专业分镜按量扣积分，失败自动退；不可用时自动用本地拆分。" + (shotCount > 0 ? " 当前已有 \(shotCount) 条分镜。" : ""))
                         .font(.system(size: 11))
                         .foregroundColor(AijuTheme.textSecondary)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AijuTheme.surface)
+                .background(Color(hex: "FFFDFB"))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.65), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {

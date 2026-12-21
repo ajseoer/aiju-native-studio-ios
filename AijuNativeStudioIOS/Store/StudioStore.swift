@@ -23,6 +23,7 @@ final class StudioStore: ObservableObject {
     @Published var videoStatus: String = ""
     @Published var videoURL: String?
     @Published var isVideoGenerating: Bool = false
+    @Published var homeBanner: [String: Any] = [:]
 
     let voiceApi = AijuVoiceApi.shared
     private var streamTask: Task<Void, Never>?
@@ -42,12 +43,22 @@ final class StudioStore: ObservableObject {
         cloudRestoring = true
         loadProjects()
         cloudRestoring = false
+        Task { await loadHomeBanner() }
         if isLoggedIn {
             Task {
                 await refreshRuleLibraries()
                 await restoreProjectsFromCloud()
             }
         }
+    }
+
+    func loadHomeBanner() async {
+        do {
+            let r = try await voiceApi.publicAppAdsBanner()
+            if let b = r["banner"] as? [String: Any], !b.isEmpty {
+                homeBanner = b
+            }
+        } catch {}
     }
 
     var currentProject: StudioProject? {
@@ -72,9 +83,23 @@ final class StudioStore: ObservableObject {
         }
         loaded.removeAll(where: { $0.isDemo })
         projects = loaded
-        selectedProjectID = nil
-        defaults.removeObject(forKey: selectedKey)
+        let saved = (defaults.string(forKey: selectedKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !saved.isEmpty, loaded.contains(where: { $0.id == saved }) {
+            selectedProjectID = saved
+        } else {
+            selectedProjectID = loaded.max(by: { $0.updatedAt < $1.updatedAt })?.id ?? loaded.first?.id
+        }
         saveProjects()
+    }
+
+    private func autoSelectProjectIfNeeded() {
+        if let sel = selectedProjectID, projects.contains(where: { $0.id == sel }) { return }
+        let saved = (defaults.string(forKey: selectedKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !saved.isEmpty, let match = projects.first(where: { $0.id == saved }) {
+            selectedProjectID = match.id
+        } else {
+            selectedProjectID = projects.max(by: { $0.updatedAt < $1.updatedAt })?.id ?? projects.first?.id
+        }
     }
 
     func saveProjects() {
@@ -213,6 +238,7 @@ final class StudioStore: ObservableObject {
                 }
             }
             cloudRestoring = false
+            autoSelectProjectIfNeeded()
             saveProjects()
             if let sel = selectedProjectID, projects.contains(where: { $0.id == sel }) {
                 videoURL = defaults.string(forKey: cloudVideoPrefix + sel)
@@ -429,6 +455,8 @@ final class StudioStore: ObservableObject {
         projects.removeAll(where: { $0.id == id })
         if selectedProjectID == id {
             selectedProjectID = nil
+            defaults.removeObject(forKey: selectedKey)
+            autoSelectProjectIfNeeded()
         }
         defaults.removeObject(forKey: cloudVideoPrefix + id)
         saveProjects()

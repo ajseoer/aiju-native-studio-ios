@@ -21,31 +21,34 @@ struct ContentView: View {
         return issues.isEmpty ? "剧本检查通过，未发现明显问题。" : issues.map { "· \($0)" }.joined(separator: "\n")
     }
 
+    private var brandHeader: BrandHeaderView {
+        BrandHeaderView(
+            loggedIn: store.isLoggedIn,
+            onHome: {
+                activeFeature = nil
+                selectedTab = 0
+            },
+            onAccount: {
+                if store.isLoggedIn {
+                    showAccountDialog = true
+                } else {
+                    showLogin = true
+                }
+            },
+            onQuickAction: { label in
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    activeFeature = label
+                }
+            }
+        )
+    }
+
     var body: some View {
         ZStack {
             AijuTheme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
-                BrandHeaderView(
-                    loggedIn: store.isLoggedIn,
-                    onHome: {
-                        activeFeature = nil
-                        selectedTab = 0
-                    },
-                    onAccount: {
-                        if store.isLoggedIn {
-                            showAccountDialog = true
-                        } else {
-                            showLogin = true
-                        }
-                    },
-                    onQuickAction: { label in
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            activeFeature = label
-                        }
-                    }
-                )
-
                 if let feature = activeFeature {
+                    brandHeader
                     FeatureScreenView(
                         feature: feature,
                         onBack: { activeFeature = nil },
@@ -68,69 +71,72 @@ struct ContentView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 10) {
-                            ProjectControlCardView(
-                                onCreateProject: { showNewProject = true },
-                                onManage: { activeFeature = "项目管理" },
-                                onCheckScript: {
-                                    Task { scriptIssues = await store.checkScriptWithRules() }
-                                },
-                                onDeleteProject: {
-                                    guard let project = store.currentProject else {
-                                        store.showToast("请先选择项目")
-                                        return
+                            brandHeader
+                            VStack(spacing: 10) {
+                                ProjectControlCardView(
+                                    onCreateProject: { showNewProject = true },
+                                    onManage: { activeFeature = "项目管理" },
+                                    onCheckScript: {
+                                        Task { scriptIssues = await store.checkScriptWithRules() }
+                                    },
+                                    onDeleteProject: {
+                                        guard let project = store.currentProject else {
+                                            store.showToast("请先选择项目")
+                                            return
+                                        }
+                                        if project.isDemo {
+                                            store.showToast("内置示例项目不可删除")
+                                        } else if !store.isLoggedIn {
+                                            store.showToast("游客模式：请先登录后删除项目")
+                                        } else {
+                                            showDeleteConfirm = true
+                                        }
                                     }
-                                    if project.isDemo {
-                                        store.showToast("内置示例项目不可删除")
-                                    } else if !store.isLoggedIn {
-                                        store.showToast("游客模式：请先登录后删除项目")
-                                    } else {
-                                        showDeleteConfirm = true
-                                    }
-                                }
-                            )
-
-                            if store.currentProject == nil {
-                                VStack(spacing: 8) {
-                                    Text("暂无项目")
-                                        .font(.system(size: 17, weight: .heavy))
-                                        .foregroundColor(AijuTheme.text)
-                                    Text("新建任务并保存后，剧本、分镜和成片会显示在这里。")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(AijuTheme.textSecondary)
-                                        .multilineTextAlignment(.center)
-                                    Button("＋ 新建项目") { showNewProject = true }
-                                        .buttonStyle(AijuPrimaryButtonStyle())
-                                        .disabled(!store.isLoggedIn)
-                                        .opacity(store.isLoggedIn ? 1 : 0.45)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 60)
-                            } else {
-                                StepTabsCardView(
-                                    selectedTab: $selectedTab,
-                                    loggedIn: store.isLoggedIn,
-                                    onNewProject: { showNewProject = true },
-                                    onUploadScript: { showFileImporter = true }
                                 )
 
-                                if selectedTab == 0 {
-                                    ConversationCardView(
-                                        prompt: $prompt,
-                                        selectedStyle: $selectedStyle,
-                                        totalSeconds: $totalSeconds
-                                    )
-                                    CreationStudioCardView()
-                                } else if selectedTab == 1 {
-                                    CharactersTabView()
-                                } else if selectedTab == 2 {
-                                    StoryboardTabView()
+                                if store.currentProject == nil {
+                                    VStack(spacing: 8) {
+                                        Text("暂无项目")
+                                            .font(.system(size: 17, weight: .heavy))
+                                            .foregroundColor(AijuTheme.text)
+                                        Text("新建任务并保存后，剧本、分镜和成片会显示在这里。")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(AijuTheme.textSecondary)
+                                            .multilineTextAlignment(.center)
+                                        Button("＋ 新建项目") { showNewProject = true }
+                                            .buttonStyle(AijuPrimaryButtonStyle())
+                                            .disabled(!store.isLoggedIn)
+                                            .opacity(store.isLoggedIn ? 1 : 0.45)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 60)
                                 } else {
-                                    VideoTabView()
+                                    StepTabsCardView(
+                                        selectedTab: $selectedTab,
+                                        loggedIn: store.isLoggedIn,
+                                        onNewProject: { showNewProject = true },
+                                        onUploadScript: { showFileImporter = true }
+                                    )
+
+                                    if selectedTab == 0 {
+                                        ConversationCardView(
+                                            prompt: $prompt,
+                                            selectedStyle: $selectedStyle,
+                                            totalSeconds: $totalSeconds
+                                        )
+                                        CreationStudioCardView()
+                                    } else if selectedTab == 1 {
+                                        CharactersTabView()
+                                    } else if selectedTab == 2 {
+                                        StoryboardTabView()
+                                    } else {
+                                        VideoTabView()
+                                    }
                                 }
                             }
+                            .padding(.horizontal, 12)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 28)
+                        .padding(.bottom, store.homeBanner.isEmpty ? 28 : 100)
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
@@ -148,10 +154,34 @@ struct ContentView: View {
                         .background(Color.black.opacity(0.82))
                         .clipShape(Capsule())
                         .padding(.horizontal, 24)
-                        .padding(.bottom, 26)
+                        .padding(.bottom, activeFeature == nil && !store.homeBanner.isEmpty ? 96 : 26)
                 }
                 .transition(.opacity)
                 .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if activeFeature == nil && !store.homeBanner.isEmpty {
+                HomeAdBannerView(
+                    isAdmin: store.isAdmin,
+                    onOpenSettings: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeFeature = "APP广告"
+                        }
+                    }
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if activeFeature == nil {
+                HomeSyncStatusPillView(
+                    loggedIn: store.isLoggedIn,
+                    isStreaming: store.isStreaming
+                )
+                .padding(.trailing, 12)
+                .padding(.bottom, 82)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
@@ -325,19 +355,21 @@ struct BrandHeaderView: View {
 
             HStack(spacing: 0) {
                 let navItems: [String] = store.isAdmin
-                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置", "APP广告"]
+                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
                     : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
                 ForEach(navItems, id: \.self) { label in
                     Button(action: { onQuickAction(label) }) {
                         HStack(spacing: 2) {
-                            Text(label)
+                            Text(label == "API模型配置" ? "API 模型配置" : label)
                             if label == "AI视频工坊" {
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
                             }
                         }
-                        .font(.system(size: store.isAdmin ? 10 : 11, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundColor(AijuTheme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                     }
