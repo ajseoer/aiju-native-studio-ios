@@ -507,16 +507,9 @@ struct WideQuickLinksView: View {
     let onQuickAction: (String) -> Void
 
     var body: some View {
-        let items: [(display: String, action: String)] = {
-            var list: [(String, String)] = [
-                ("AI翻唱工坊", "AI翻唱工坊"),
-                ("AI直播工坊", "AI直播工坊"),
-                ("AI视频工坊", "AI视频工坊"),
-                ("项目管理", "项目管理")
-            ]
-            if isAdmin { list.append(("API 模型配置", "API模型配置")) }
-            return list
-        }()
+        let items: [String] = isAdmin
+            ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API 模型配置"]
+            : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
 
         HStack(spacing: 2) {
             Text("快捷功能")
@@ -527,17 +520,17 @@ struct WideQuickLinksView: View {
                 .fill(AijuTheme.line.opacity(0.5))
                 .frame(width: 1, height: 18)
                 .padding(.horizontal, 4)
-            ForEach(items, id: \.display) { item in
+            ForEach(items, id: \.self) { display in
                 Button {
-                    onQuickAction(item.action)
+                    onQuickAction(display == "API 模型配置" ? "API模型配置" : display)
                 } label: {
                     HStack(spacing: 2) {
-                        Text(item.display)
+                        Text(display)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(AijuTheme.text)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                        if item.display == "AI视频工坊" {
+                        if display == "AI视频工坊" {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 8, weight: .semibold))
                                 .foregroundColor(AijuTheme.textSecondary)
