@@ -165,6 +165,28 @@ final class StudioStore: ObservableObject {
         showToast("已删除项目：\(project.name)")
     }
 
+    func renameProject(_ id: String, name: String) {
+        guard isLoggedIn else {
+            showToast("游客模式：请先登录后修改项目")
+            return
+        }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        if projects[index].isDemo {
+            showToast("内置示例项目不可修改")
+            return
+        }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        guard !clean.isEmpty else {
+            showToast("剧名不能为空")
+            return
+        }
+        projects[index].name = String(clean.prefix(40))
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("剧名已修改")
+    }
+
     func saveCurrentProject() {
         guard isLoggedIn else {
             showToast("游客模式：请先登录后保存")

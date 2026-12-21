@@ -46,6 +46,7 @@ struct VoiceFeatureView: View {
     private let defaults = UserDefaults.standard
     private let songsKey = "aiju_cover_songs_local"
     private let stateKey = "aiju_cover_state_local"
+    private let historyKey = "aiju_cover_history_local"
     private let jobKey = "aiju_cover_job_local"
     private let maxRecordSeconds = 30
 
@@ -769,6 +770,28 @@ struct VoiceFeatureView: View {
         }
     }
 
+    private func saveCoverHistory(_ res: VoiceResult, mode: String) {
+        guard !res.url.isEmpty else { return }
+        var list: [VoiceCoverHistoryItem] = []
+        if let data = defaults.data(forKey: historyKey),
+           let decoded = try? JSONDecoder().decode([VoiceCoverHistoryItem].self, from: data) {
+            list = decoded
+        }
+        list.removeAll(where: { $0.url == res.url })
+        let item = VoiceCoverHistoryItem(
+            id: "cover_\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 100...999))",
+            url: res.url,
+            video: res.video,
+            title: res.title.isEmpty ? "AI翻唱" : res.title,
+            mode: ["speech", "acapella", "sing"].contains(mode) ? mode : "sing",
+            updated: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        list.insert(item, at: 0)
+        if let data = try? JSONEncoder().encode(Array(list.prefix(60))) {
+            defaults.set(data, forKey: historyKey)
+        }
+    }
+
     private func saveSongsLocal() {
         if let data = try? JSONEncoder().encode(Array(songs.prefix(100))) {
             defaults.set(data, forKey: songsKey)
@@ -1196,6 +1219,7 @@ struct VoiceFeatureView: View {
                         providerStatus = "SUCCESS"
                         statusMsg = "翻唱完成，请点击「播放翻唱」试听。"
                         saveState()
+                        saveCoverHistory(VoiceResult(url: full, video: job.video, title: title), mode: mode)
                         toast("AI 翻唱完成")
                         return
                     }

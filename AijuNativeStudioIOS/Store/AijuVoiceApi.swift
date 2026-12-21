@@ -40,6 +40,16 @@ struct VoiceState: Codable, Equatable {
     var updated: Int64
 }
 
+/// 项目管理「AI翻唱」分类下的翻唱成品记录（与网页端 cover 项目卡片对应）。
+struct VoiceCoverHistoryItem: Codable, Identifiable, Equatable {
+    var id: String
+    var url: String
+    var video: Bool
+    var title: String
+    var mode: String
+    var updated: Int64
+}
+
 struct VoiceUpload {
     let name: String
     let url: String
