@@ -51,9 +51,10 @@ struct ConversationCardView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.agentMessages) { message in
+                        let editAction: (() -> Void)? = (store.isLoggedIn && !store.isStreaming) ? { prompt = message.content } : nil
                         AgentBubbleView(
                             message: message,
-                            onEdit: (store.isLoggedIn && !store.isStreaming) ? { prompt = message.content } : nil
+                            onEdit: editAction
                         )
                     }
                 }
@@ -287,7 +288,9 @@ struct IdeaSuggestionsPanelView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(Array(prompts.enumerated()), id: \.offset) { index, text in
+                        ForEach(Array(prompts.enumerated()), id: \.offset) { entry in
+                            let index = entry.offset
+                            let text = entry.element
                             Button {
                                 onPick(text)
                             } label: {
