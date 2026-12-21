@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ImageToVideoFeatureView: View {
     @EnvironmentObject var store: StudioStore
@@ -996,23 +997,140 @@ struct VideoRepairFeatureView: View {
     @State private var version = "专业版（30+ 算法，影视级）"
     @State private var frameRate = "保持原帧率"
     @State private var repairing = false
+    @State private var uploading = false
     @State private var progress = 0
     @State private var done = false
+    @State private var resultUrl = ""
+    @State private var errorMsg = ""
+    @State private var jobStatus = ""
+    @State private var showPicker = false
 
+    private func resCode() -> String {
+        if resolution.hasPrefix("720") { return "720p" }
+        if resolution.hasPrefix("2K") { return "2k" }
+        if resolution.hasPrefix("4K") { return "4k" }
+        return "1080p"
+    }
+    private func verCode() -> String {
+        if version.hasPrefix("标准") { return "standard" }
+        if version.hasPrefix("大模型") { return "generative" }
+        return "professional"
+    }
+    private func openURL(_ raw: String) {
+        if let url = URL(string: raw) { UIApplication.shared.open(url) }
+    }
+    private func saveRepairCloud(_ d: [String: Any], sourceUrl: String, jid: String) {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let taskId = (d["task_id"] as? String) ?? ""
+        let id = "vrepair_\(Int(now))_\(Int.random(in: 100...999))"
+        let out = resultUrl
+        let job: [String: Any] = [
+            "id": id, "kind": "edit", "created": now, "updated": now,
+            "job_id": jid, "name": "视频修复 · \(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short))",
+            "mode": "repair", "task_id": taskId, "source_url": sourceUrl, "video_url": out,
+            "resolution": (d["resolution"] as? String) ?? resCode(),
+            "tool_version": (d["tool_version"] as? String) ?? verCode()
+        ]
+        Task {
+            do {
+                let got = try await store.voiceApi.userDataGetKeys(["aiju_quick_jobs"])
+                let data = (got["data"] as? [String: Any]) ?? [:]
+                var quick: [String: Any] = [:]
+                if let raw = data["aiju_quick_jobs"] as? String,
+                   let bytes = raw.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
+                    quick = obj
+                }
+                var edits = (quick["edit"] as? [[String: Any]]) ?? []
+                edits.insert(job, at: 0)
+                quick["edit"] = Array(edits.prefix(100))
+                if let encoded = try? JSONSerialization.data(withJSONObject: quick),
+                   let text = String(data: encoded, encoding: .utf8) {
+                    _ = try? await store.voiceApi.userDataSave(data: ["aiju_quick_jobs": text])
+                }
+            } catch {}
+        }
+    }
     private func startRepair() {
-        guard store.isLoggedIn, !repairing, !videoLabel.isEmpty || !videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard store.isLoggedIn, !repairing, !uploading, !videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let url = videoUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard url.hasPrefix("http://") || url.hasPrefix("https://") || url.hasPrefix("/mj/files/") else {
+            store.showToast("视频地址需要 http/https 或 /mj/files/ 直链")
+            return
+        }
+        if url.contains("/aiju/studio/") {
+            store.showToast("这是项目网页地址，不是视频直链；请复制 .mp4 或 /mj/files/ 地址")
+            return
+        }
         step = 2
         done = false
         repairing = true
         progress = 0
+        resultUrl = ""
+        errorMsg = ""
+        jobStatus = "正在提交 AI MediaKit 修复任务…"
+        var payload: [String: Any] = [
+            "task": "videorepair",
+            "video_url": url,
+            "resolution": resCode(),
+            "tool_version": verCode()
+        ]
+        if frameRate.hasPrefix("30") { payload["fps"] = 30 }
+        else if frameRate.hasPrefix("60") { payload["fps"] = 60 }
         Task { @MainActor in
-            while progress < 100 {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                progress = min(100, progress + 10)
+            do {
+                let jid = try await store.voiceApi.promoStart(payload: payload)
+                var fails = 0
+                while !Task.isCancelled && repairing {
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                    do {
+                        let st = try await store.voiceApi.promoStatus(jobId: jid)
+                        fails = 0
+                        let status = (st["status"] as? String) ?? ""
+                        if status == "done" {
+                            let r = (st["result"] as? [String: Any]) ?? [:]
+                            let d = (r["data"] as? [String: Any]) ?? r
+                            let out = (d["video_url"] as? String) ?? ""
+                            if out.isEmpty {
+                                errorMsg = "修复失败：没有返回视频地址"
+                                repairing = false
+                                jobStatus = ""
+                                return
+                            }
+                            resultUrl = store.voiceApi.resolveUrl(out)
+                            progress = 100
+                            repairing = false
+                            done = true
+                            step = 3
+                            jobStatus = "修复完成，已自动保存到「项目管理」"
+                            store.showToast("视频修复完成，已自动保存到项目管理")
+                            saveRepairCloud(d, sourceUrl: url, jid: jid)
+                            return
+                        }
+                        if status == "failed" {
+                            let msg = (st["error"] as? String) ?? (st["message"] as? String) ?? "AI MediaKit 处理失败"
+                            errorMsg = "修复失败：\(msg)"
+                            repairing = false
+                            jobStatus = ""
+                            return
+                        }
+                        progress = min(90, progress + 6)
+                        jobStatus = "正在修复画质…（云端排队超过 45 秒会自动改用服务器本地增强）"
+                    } catch {
+                        fails += 1
+                        if fails >= 8 {
+                            errorMsg = "第三方状态查询失败，请重新提交"
+                            repairing = false
+                            jobStatus = ""
+                            return
+                        }
+                    }
+                }
+            } catch {
+                errorMsg = "修复失败：" + ((error as? VoiceApiError)?.message ?? error.localizedDescription)
+                repairing = false
+                jobStatus = ""
             }
-            repairing = false
-            done = true
-            step = 3
         }
     }
 
@@ -1048,7 +1166,7 @@ struct VideoRepairFeatureView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                InfoNoteCardView(text: "按次生成（本地演示不扣积分）。支持公网视频 URL 或直接上传本地视频；修复成功后结果保存在当前页面，可继续在 App 内查看。")
+                InfoNoteCardView(text: "按次扣 1 积分（成本价），失败自动退。支持公网视频 URL 或直接上传本地视频；云端排队超过 45 秒会自动改用服务器本地增强出片；修复成功后自动保存到「项目管理」；任务号和参数保存到账号云端，刷新后可恢复。")
 
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
@@ -1067,9 +1185,10 @@ struct VideoRepairFeatureView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(AijuTheme.textSecondary)
                     AijuTextField(title: "https://...mp4 或 /mj/files/...", text: $videoUrl)
-                        .disabled(!store.isLoggedIn || repairing)
-                    Button("上传本地视频") {
-                        videoLabel = "本地视频（本地演示）.mp4"
+                        .disabled(!store.isLoggedIn || repairing || uploading)
+                    Button(uploading ? videoLabel : "上传本地视频") {
+                        if !store.isLoggedIn { onShowLogin(); return }
+                        showPicker = true
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(AijuTheme.text)
@@ -1077,8 +1196,8 @@ struct VideoRepairFeatureView: View {
                     .padding(.vertical, 8)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
                     .buttonStyle(.plain)
-                    .disabled(!store.isLoggedIn || repairing)
-                    if !videoLabel.isEmpty {
+                    .disabled(!store.isLoggedIn || repairing || uploading)
+                    if !videoLabel.isEmpty && !uploading {
                         Text("已选：\(videoLabel)")
                             .font(.system(size: 11))
                             .foregroundColor(AijuTheme.textSecondary)
@@ -1110,15 +1229,18 @@ struct VideoRepairFeatureView: View {
                         onSelect: { frameRate = $0 }
                     )
                     .disabled(!store.isLoggedIn || repairing)
-                    Button(repairing ? "正在修复 \(progress)%" : "开始修复") {
+                    Button(repairing ? "修复中…" : "开始修复") {
                         startRepair()
                     }
                     .buttonStyle(AijuPrimaryButtonStyle())
-                    .disabled(!store.isLoggedIn || repairing || (videoLabel.isEmpty && videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    .opacity(store.isLoggedIn && !repairing && (!videoLabel.isEmpty || !videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? 1 : 0.45)
-                    Text("本地演示不扣积分；支持公网 http/https，也支持站内 /mj/files/ 地址。")
+                    .disabled(!store.isLoggedIn || repairing || uploading || videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(store.isLoggedIn && !repairing && !uploading && !videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.45)
+                    Text(jobStatus.isEmpty ? (videoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "支持公网 http/https，也支持站内 /mj/files/ 地址。" : jobStatus) : jobStatus)
                         .font(.system(size: 11))
                         .foregroundColor(AijuTheme.textSecondary)
+                    if !errorMsg.isEmpty {
+                        Text(errorMsg).font(.system(size: 11)).foregroundColor(Color(hex: "B42318"))
+                    }
                 }
                 .padding(13)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1126,18 +1248,28 @@ struct VideoRepairFeatureView: View {
 
                 if repairing || done {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(repairing ? "正在修复" : "成片 · 修复完成（本地演示）")
+                        Text(repairing ? "正在修复" : "修复完成")
                             .font(.system(size: 15, weight: .bold))
-                        ProgressView(value: Double(progress), total: 100)
-                            .tint(AijuTheme.primary)
-                        if done {
-                            Text("素材：\(videoLabel.isEmpty ? videoUrl : videoLabel)\n输出：\(resolution) · \(version) · \(frameRate)\n提升：清晰度、噪点控制与画面稳定性（本地演示）")
-                                .font(.system(size: 11))
-                                .foregroundColor(AijuTheme.textSecondary)
-                        } else {
+                        if repairing {
+                            ProgressView(value: Double(progress), total: 100)
+                                .tint(AijuTheme.primary)
                             Text("已完成 \(progress)%")
                                 .font(.system(size: 11))
                                 .foregroundColor(AijuTheme.textSecondary)
+                        }
+                        if done && !resultUrl.isEmpty {
+                            DemoVideoPlayerView(urlString: resultUrl)
+                            HStack(spacing: 8) {
+                                Button("打开/下载修复后视频") { openURL(resultUrl) }
+                                    .buttonStyle(AijuPrimaryButtonStyle())
+                                Button("复制地址") {
+                                    UIPasteboard.general.string = resultUrl
+                                    store.showToast("视频地址已复制")
+                                }
+                                .buttonStyle(AijuOutlineButtonStyle())
+                            }
+                            Text("已自动保存到「项目管理」。")
+                                .font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                         }
                     }
                     .padding(13)
@@ -1148,6 +1280,31 @@ struct VideoRepairFeatureView: View {
             .padding(12)
         }
         .background(AijuTheme.bg)
+        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                store.showToast("读取本地视频失败")
+                return
+            }
+            uploading = true
+            videoLabel = "上传中 0%"
+            Task { @MainActor in
+                do {
+                    let r = try await store.voiceApi.uploadMedia(data: data, name: url.lastPathComponent, mime: "video/mp4") { p in
+                        Task { @MainActor in videoLabel = "上传中 \(min(99, p))%" }
+                    }
+                    videoUrl = store.voiceApi.resolveUrl(r.url)
+                    videoLabel = url.lastPathComponent
+                    store.showToast("视频已上传，可以开始修复")
+                } catch {
+                    store.showToast("上传失败：" + ((error as? VoiceApiError)?.message ?? error.localizedDescription))
+                }
+                uploading = false
+                if uploading == false && videoUrl.isEmpty { videoLabel = "" }
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import AVKit
+import AVFoundation
 
 struct ConversationCardView: View {
     @EnvironmentObject var store: StudioStore
@@ -795,11 +796,28 @@ struct VideoTabView: View {
 struct DemoVideoPlayerView: View {
     let urlString: String
     @State private var player: AVPlayer?
+    @State private var aspect: CGFloat = 16.0 / 9.0
+
+    private func loadAspect(_ url: URL) {
+        Task {
+            let asset = AVURLAsset(url: url)
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let size = try? await track.load(.naturalSize),
+               let transform = try? await track.load(.preferredTransform) {
+                let t = size.applying(transform)
+                let w = abs(t.width), h = abs(t.height)
+                if w > 0 && h > 0 {
+                    await MainActor.run { aspect = max(0.45, min(2.4, w / h)) }
+                }
+            }
+        }
+    }
 
     var body: some View {
         Group {
             if let player = player {
                 VideoPlayer(player: player)
+                    .aspectRatio(aspect, contentMode: .fit)
             } else {
                 ZStack {
                     Color.black
@@ -807,17 +825,21 @@ struct DemoVideoPlayerView: View {
                         .foregroundColor(.white.opacity(0.8))
                         .font(.system(size: 12))
                 }
+                .aspectRatio(aspect, contentMode: .fit)
             }
         }
+        .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onAppear {
             if player == nil, let url = URL(string: urlString) {
                 player = AVPlayer(url: url)
+                loadAspect(url)
             }
         }
         .onChange(of: urlString) { newValue in
             if let url = URL(string: newValue) {
                 player = AVPlayer(url: url)
+                loadAspect(url)
             }
         }
     }

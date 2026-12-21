@@ -721,7 +721,7 @@ private struct DirPreviewSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if item.isVideo {
                         DemoVideoPlayerView(urlString: item.mediaUrl)
-                            .frame(height: 220)
+                            .frame(maxWidth: .infinity)
                     } else {
                         Button {
                             audio.toggle(key: item.id, urlString: item.mediaUrl)
