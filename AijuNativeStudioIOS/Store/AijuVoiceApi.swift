@@ -338,10 +338,12 @@ final class AijuVoiceApi {
         try await requestJSON("/api/member/me", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
     }
 
-    func createPay(planCode: String, channel: String) async throws -> [String: Any] {
-        let r = try await requestJSON("/api/pay/create", method: "POST", body: [
+    func createPay(planCode: String, channel: String, customCredits: Int = 0) async throws -> [String: Any] {
+        var body: [String: Any] = [
             "plan_code": planCode, "channel": channel, "ref": ""
-        ], auth: true)
+        ]
+        if customCredits > 0 { body["custom_credits"] = customCredits }
+        let r = try await requestJSON("/api/pay/create", method: "POST", body: body, auth: true)
         if let ok = r["success"] as? Bool, !ok {
             throw VoiceApiError(errorMessage(r, 200), 200)
         }
