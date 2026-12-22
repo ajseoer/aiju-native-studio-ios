@@ -39,6 +39,7 @@ struct AgentMessage: Identifiable, Equatable {
     var fileTitle: String? = nil
     var fileMeta: String? = nil
     var fileOpen: Bool = false
+    var fileActions: Bool = false
 }
 
 struct PickerOption: Identifiable {

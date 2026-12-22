@@ -10,6 +10,7 @@ struct ConversationCardView: View {
     @Binding var selectedStyle: String
     @Binding var totalSeconds: Int
     var wide: Bool = false
+    @State private var selectedEpisodeNo: Int = 1
 
     var body: some View {
         VStack(spacing: 8) {
@@ -30,8 +31,19 @@ struct ConversationCardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // 上：输出面板（导演 Agent + 消息区）
+            if !store.directorEpisodes.isEmpty {
+                DirectorEpisodeBarView(episodes: store.directorEpisodes, selectedNo: selectedEpisodeNo) { no in
+                    selectedEpisodeNo = no
+                    store.openDirectorEpisode(no)
+                }
+                .padding(.top, 2)
+            }
+
+            // 上：输出面板（任务进度 + 导演 Agent + 时间线 + 消息区 + 选择卡）
             VStack(alignment: .leading, spacing: 6) {
+                if store.directorTask.visible {
+                    DirectorTaskPanelView(task: store.directorTask)
+                }
                 HStack {
                     Text("导演 Agent")
                         .font(.system(size: 11.5, weight: .bold))
@@ -52,16 +64,8 @@ struct ConversationCardView: View {
                     .disabled(store.isStreaming)
                 }
 
-                if store.isStreaming {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(AijuTheme.primary)
-                    if !store.directorProgress.isEmpty {
-                        Text(store.directorProgress)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(Color(hex: "9E4D20"))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                if !store.directorTimeline.isEmpty {
+                    DirectorTimelineRowView(steps: store.directorTimeline, activeIndex: store.directorActiveTimeline)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -93,7 +97,7 @@ struct ConversationCardView: View {
             VStack(spacing: 8) {
                 AijuTextEditor(
                     text: $prompt,
-                    placeholder: "写清：主角是谁 + 遇到什么困境 + 想要的反转。\n也可以点下方 AI 灵感提示，直接填入或修改后发送。",
+                    placeholder: "写清：主角是谁 + 遇到什么困境 + 想要的反转。\n也可以点下方 AI 灵感提示，点一下直接让导演开写。",
                     minHeight: 88
                 )
                 .disabled(!store.isLoggedIn || store.isStreaming)
@@ -164,9 +168,14 @@ struct ConversationCardView: View {
                     onPick: { idea in
                         if !store.isLoggedIn {
                             store.showToast("游客模式：请先登录后使用 AI 灵感提示")
-                        } else if !store.isStreaming {
+                        } else if store.isStreaming {
                             prompt = idea
-                            store.showToast("已填入输入框，可以直接修改或发送")
+                            store.showToast("已填入输入框，等当前生成完成后再发送")
+                        } else {
+                            prompt = idea
+                            store.showToast("已填入，正在发送给导演…")
+                            store.submitPrompt(prompt: idea, style: selectedStyle, totalSeconds: totalSeconds)
+                            prompt = ""
                         }
                     }
                 )
@@ -179,6 +188,227 @@ struct ConversationCardView: View {
         }
         .padding(12)
         .aijuCard(color: AijuTheme.chatBg, radius: 18, borderColor: AijuTheme.primaryDark.opacity(0.12))
+        .onAppear {
+            selectedEpisodeNo = store.directorEpisodes.last?.no ?? 1
+            if store.isLoggedIn { store.loadIdeaSuggestions(style: selectedStyle) }
+        }
+        .onChange(of: selectedStyle) { newStyle in
+            if store.isLoggedIn { store.loadIdeaSuggestions(style: newStyle) }
+        }
+        .onChange(of: store.isLoggedIn) { logged in
+            if logged { store.loadIdeaSuggestions(style: selectedStyle) }
+        }
+        .onChange(of: store.directorEpisodes) { eps in
+            selectedEpisodeNo = eps.last?.no ?? 1
+        }
+    }
+}
+
+struct DirectorTaskPanelView: View {
+    @EnvironmentObject var store: StudioStore
+    let task: DirectorTaskState
+
+    private var isSuccess: Bool { task.status == "success" }
+    private var isFail: Bool { task.status == "fail" }
+    private var bgColor: Color {
+        if isSuccess { return Color(hex: "F6FFFA") }
+        if isFail { return Color(hex: "FFF7F4") }
+        return Color(hex: "FFFAF2")
+    }
+    private var borderColor: Color {
+        if isSuccess { return Color(hex: "2F9E6B").opacity(0.28) }
+        if isFail { return Color(hex: "B83B12").opacity(0.32) }
+        return Color(hex: "C4662F").opacity(0.28)
+    }
+    private var iconColor: Color {
+        if isSuccess { return Color(hex: "2F9E6B") }
+        if isFail { return Color(hex: "D24A2A") }
+        return Color(hex: "B47842")
+    }
+    private var titleColor: Color {
+        if isSuccess { return Color(hex: "1E6F49") }
+        if isFail { return Color(hex: "9A2E1B") }
+        return Color(hex: "8A4A20")
+    }
+    private var msgColor: Color {
+        if isSuccess { return Color(hex: "4F6F60") }
+        if isFail { return Color(hex: "8A3A2C") }
+        return Color(hex: "6D5948")
+    }
+    private var barColor: Color {
+        if isSuccess { return Color(hex: "2F9E6B") }
+        if isFail { return Color(hex: "C84529") }
+        return Color(hex: "B47842")
+    }
+
+    var body: some View {
+        if !task.visible {
+            EmptyView()
+        } else if task.status == "running" {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(hex: "704F32").opacity(0.14))
+                    Capsule().fill(Color(hex: "E65E24"))
+                        .frame(width: max(4, geo.size.width * min(max(task.progress, 0.03), 1.0)))
+                }
+            }
+            .frame(height: 6)
+            .padding(.bottom, 8)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text(isSuccess ? "✓" : (isFail ? "!" : "■"))
+                        .font(.system(size: isSuccess || isFail ? 9 : 7, weight: .heavy))
+                        .foregroundColor(.white)
+                        .frame(width: 15, height: 15)
+                        .background(iconColor)
+                        .clipShape(isSuccess || isFail ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4, style: .continuous)))
+                    Text(task.title)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundColor(titleColor)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if task.elapsedSec > 0 {
+                        Text((isSuccess || isFail) ? "用时 \(task.elapsedSec) 秒" : "已等待 \(task.elapsedSec) 秒")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(Color(hex: "8A6A50"))
+                    }
+                }
+                .padding(.bottom, 7)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color(hex: "704F32").opacity(0.12))
+                        Capsule().fill(barColor).frame(width: geo.size.width)
+                    }
+                }
+                .frame(height: 6)
+                if !task.message.isEmpty {
+                    Text(task.message)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(msgColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 6)
+                }
+                if isFail && task.canRetry {
+                    Button {
+                        store.retryDirectorTask()
+                    } label: {
+                        Text("重试")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(Color(hex: "A9471D"))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color(hex: "FFF4ED"))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "B83B12").opacity(0.25), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 7)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(bgColor)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+struct DirectorTimelineRowView: View {
+    @EnvironmentObject var store: StudioStore
+    let steps: [DirectorTimelineStep]
+    let activeIndex: Int
+
+    private func bg(_ step: DirectorTimelineStep) -> Color {
+        if step.done { return Color(hex: "EFF7F0") }
+        if step.running { return Color(hex: "FFF3E8") }
+        return Color.white.opacity(0.5)
+    }
+    private func fg(_ step: DirectorTimelineStep) -> Color {
+        if step.done { return Color(hex: "2E7D32") }
+        if step.running { return Color(hex: "C4662F") }
+        return Color(hex: "8F7D6D")
+    }
+    private func border(_ step: DirectorTimelineStep, _ idx: Int) -> Color {
+        if idx == activeIndex { return Color(hex: "C4662F").opacity(0.55) }
+        if step.done { return Color(hex: "5D7560").opacity(0.22) }
+        if step.running { return Color(hex: "C4662F").opacity(0.30) }
+        return Color(hex: "E7D6BB")
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(steps.enumerated()), id: \.element.id) { idx, step in
+                    Button {
+                        store.revealDirectorTimelineStep(idx)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(idx + 1) \(step.label)")
+                                .font(.system(size: 9.5, weight: (idx == activeIndex || step.running) ? .bold : .medium))
+                                .foregroundColor(fg(step))
+                                .lineLimit(1)
+                            Text(step.done ? "完成" : (step.running ? "进行中" : "待开始"))
+                                .font(.system(size: 8))
+                                .foregroundColor((step.done || step.running) ? fg(step) : Color(hex: "B09A86"))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(bg(step))
+                        .overlay(Capsule().stroke(border(step, idx), lineWidth: idx == activeIndex ? 1.5 : 1))
+                        .clipShape(Capsule())
+                        .opacity(step.done || step.running ? 1 : 0.72)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .padding(.top, 8)
+    }
+}
+
+struct DirectorEpisodeBarView: View {
+    let episodes: [DirectorEpisode]
+    let selectedNo: Int
+    let onOpen: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("共 \(episodes.count) 集")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Color(hex: "8A5A34"))
+                .lineLimit(1)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(episodes) { ep in
+                        let on = ep.no == selectedNo
+                        Button {
+                            onOpen(ep.no)
+                        } label: {
+                            Text("第\(ep.no)集")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(on ? .white : Color(hex: "5B4A39"))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(on ? Color(hex: "E85D2A") : Color(hex: "FFFDF9"))
+                                .overlay(Capsule().stroke(on ? Color(hex: "E85D2A") : Color(hex: "E6DAC9"), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: "FFFDF8").opacity(0.95))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color(hex: "704F32").opacity(0.18), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }
 
@@ -186,14 +416,23 @@ struct DirectorChoicePanelView: View {
     @EnvironmentObject var store: StudioStore
     let choice: DirectorChoiceState
     private let badges = ["①", "②", "③", "④", "⑤"]
+    @State private var genreInput: String = ""
+    @State private var showRewriteConfirm = false
 
     private func badgeText(_ idx: Int) -> String {
         idx < badges.count ? badges[idx] : "\(idx + 1)."
     }
 
+    private var keyLabel: String {
+        if ["genre", "market", "audience", "lead"].contains(choice.stage) { return choice.stage }
+        return choice.stage.uppercased()
+    }
+
     var body: some View {
         if choice.stage == "write_confirm" {
             writeConfirmView
+        } else if choice.stage == "episode_next" {
+            nextEpisodeView
         } else {
             choiceView
         }
@@ -202,11 +441,11 @@ struct DirectorChoicePanelView: View {
     private var writeConfirmView: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(choice.title)
-                .font(.system(size: 14, weight: .heavy))
+                .font(.system(size: 13.5, weight: .heavy))
                 .foregroundColor(Color(hex: "2F231A"))
             Text(choice.question)
                 .font(.system(size: 11.5))
-                .foregroundColor(Color(hex: "5A4636"))
+                .foregroundColor(Color(hex: "6D5948"))
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 store.confirmWriteDirectorEpisode()
@@ -228,32 +467,68 @@ struct DirectorChoicePanelView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private var nextEpisodeView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(choice.title)
+                .font(.system(size: 13.5, weight: .heavy))
+                .foregroundColor(Color(hex: "2F231A"))
+            Text(choice.question)
+                .font(.system(size: 11.5))
+                .foregroundColor(Color(hex: "6D5948"))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                if choice.episodeNo >= 1 {
+                    miniButton("重写第1集") { showRewriteConfirm = true }
+                }
+                Button {
+                    store.continueNextDirectorEpisode()
+                } label: {
+                    Text("继续写第 \(choice.episodeNo + 1) 集")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(AijuTheme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .alert("重写第1集", isPresented: $showRewriteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("继续重写", role: .destructive) { store.rewriteDirectorEpisode(1) }
+        } message: {
+            Text("重写第1集会按当前核心设定和分集大纲重新生成，覆盖当前第1集正文。继续？")
+        }
+    }
+
     private var choiceView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(choice.stage.uppercased())
+                Text(keyLabel)
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundColor(Color(hex: "B4531B"))
                 Text(choice.title)
                     .font(.system(size: 14, weight: .heavy))
                     .foregroundColor(Color(hex: "2F231A"))
-                    .lineLimit(1)
-            }
-            if !choice.question.isEmpty {
-                Text(choice.question)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(Color(hex: "5A4636"))
-                    .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(choice.options) { opt in
                 Button {
                     store.chooseDirectorOption(opt.index)
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(badgeText(opt.index))
-                                .font(.system(size: 15, weight: .heavy))
-                                .foregroundColor(Color(hex: "C25A1E"))
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(Color(hex: "B45309"))
+                                .frame(width: 21, height: 21)
+                                .background(Color(hex: "FFF1DD"))
+                                .clipShape(Circle())
                             Text(opt.title)
                                 .font(.system(size: 13, weight: .heavy))
                                 .foregroundColor(Color(hex: "2F231A"))
@@ -262,25 +537,28 @@ struct DirectorChoicePanelView: View {
                             if opt.index == choice.recommended {
                                 Text("推荐")
                                     .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(Color(hex: "1F7A4B"))
+                                    .foregroundColor(Color(hex: "2E7D32"))
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Color(hex: "DFF3E5"))
+                                    .background(Color(hex: "E8F5E9"))
                                     .clipShape(Capsule())
                             }
                         }
                         if choice.stage == "outline" {
                             if !opt.outline.isEmpty {
-                                Text(opt.outline)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(Color(hex: "3A2C20"))
-                                    .lineSpacing(3)
-                                    .lineLimit(10)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 2)
+                                ScrollView {
+                                    Text(opt.outline)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(Color(hex: "5B4630"))
+                                        .lineSpacing(3)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(maxHeight: 240)
+                                .padding(.top, 2)
                             }
-                        } else {
+                        } else if choice.stage == "genre" {
                             ForEach(Array(opt.fields.enumerated()), id: \.offset) { _, f in
                                 if f.count >= 2 && f[0] != "方向名" {
                                     HStack(alignment: .top, spacing: 2) {
@@ -289,7 +567,7 @@ struct DirectorChoicePanelView: View {
                                             .foregroundColor(Color(hex: "B4531B"))
                                         Text(f[1])
                                             .font(.system(size: 11))
-                                            .foregroundColor(Color(hex: "3A2C20"))
+                                            .foregroundColor(Color(hex: "5B4630"))
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .padding(.top, 1)
@@ -297,30 +575,42 @@ struct DirectorChoicePanelView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(opt.index == choice.recommended ? Color(hex: "FFF8ED") : Color(hex: "FFFEFB"))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(opt.index == choice.recommended ? Color(hex: "E09B55") : Color(hex: "704F32").opacity(0.18), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(opt.index == choice.recommended ? Color(hex: "FFF7EA") : Color(hex: "FFFDF8"))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(opt.index == choice.recommended ? Color(hex: "D97706") : Color(hex: "E7D6BB"), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
-            if !choice.reason.isEmpty {
-                Text("导演推荐理由：\(choice.reason)")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(Color(hex: "7A5A42"))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text("请选择一个方向后继续；不会自动替你选择。需要新方向可点「换一批」。")
-                .font(.system(size: 10.5))
-                .foregroundColor(Color(hex: "7A5A42"))
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                if choice.stage == "genre" {
-                    miniButton("①+②混搭") { store.mixDirectorGenre() }
-                    miniButton("你来定") { store.decideDirectorGenre() }
-                } else {
+            if choice.stage == "genre" {
+                TextField("自己写方向，或输入「①+②混搭」后回车", text: $genreInput)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(Color(hex: "FFFDF9"))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onSubmit {
+                        let v = genreInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !v.isEmpty {
+                            store.submitDirectorGenreText(v)
+                            genreInput = ""
+                        }
+                    }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        miniButton("← 上一步") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        miniButton("你来定") { store.decideDirectorGenre() }
+                        miniButton("①+②混搭") { store.mixDirectorGenre() }
+                        miniButton("↻ 换一批") { store.refreshDirectorChoice() }
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
                     Button {
                         store.useRecommendedDirectorOption()
                     } label: {
@@ -333,16 +623,17 @@ struct DirectorChoicePanelView: View {
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    Spacer()
+                    miniButton("↻ 换一批") { store.refreshDirectorChoice() }
                 }
-                Spacer()
-                miniButton("↻ 换一批") { store.refreshDirectorChoice() }
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(hex: "FFFDF9"))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.20), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Color(hex: "3D2716").opacity(0.06), radius: 6, y: 2)
     }
 
     private func miniButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -350,6 +641,7 @@ struct DirectorChoicePanelView: View {
             Text(title)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(Color(hex: "5F4B3B"))
+                .lineLimit(1)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(Color(hex: "FFFDF9"))
@@ -370,6 +662,27 @@ struct AgentFileBubbleView: View {
         self.message = message
         self.title = title
         _expanded = State(initialValue: message.fileOpen)
+    }
+
+    private func shareTxt() {
+        let name = ((message.fileTitle ?? "剧本") as NSString).lastPathComponent.replacingOccurrences(of: ".md", with: ".txt")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.isEmpty ? "剧本.txt" : name)
+        do {
+            try message.content.write(to: url, atomically: true, encoding: .utf8)
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            var top = root
+            while let p = top.presentedViewController { top = p }
+            let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            if let pop = vc.popoverPresentationController {
+                pop.sourceView = top.view
+                pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+            }
+            top.present(vc, animated: true)
+            store.showToast("已生成 .txt，可保存到文件")
+        } catch {
+            store.showToast("导出失败")
+        }
     }
 
     var body: some View {
@@ -394,25 +707,42 @@ struct AgentFileBubbleView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                Text(message.content)
-                    .font(.system(size: 12))
-                    .foregroundColor(Color(hex: "2F231A"))
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Spacer()
-                    Button("复制") {
-                        UIPasteboard.general.string = message.content
-                        store.showToast("已复制")
+                ScrollView {
+                    Text(message.content)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(hex: "2F231A"))
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+                if message.fileActions {
+                    HStack(spacing: 6) {
+                        Spacer()
+                        Button("复制") {
+                            UIPasteboard.general.string = message.content
+                            store.showToast("已复制剧本")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(hex: "5A4636"))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.85))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .buttonStyle(.plain)
+                        Button("下载 .txt") {
+                            shareTxt()
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(hex: "5A4636"))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.85))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .buttonStyle(.plain)
                     }
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(hex: "5A4636"))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.85))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -420,8 +750,12 @@ struct AgentFileBubbleView: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(hex: "FFFDF9"))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.20), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Color(hex: "3D2716").opacity(0.05), radius: 4, y: 2)
+        .onChange(of: message.fileOpen) { open in
+            if open { expanded = true }
+        }
     }
 }
 
@@ -436,23 +770,54 @@ struct AgentBubbleView: View {
         } else if message.role == "user" {
             HStack {
                 Spacer(minLength: 36)
-                Text(message.content)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(Color(hex: "7A2308"))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .background(AijuTheme.primarySoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("你")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color(hex: "B85A2B"))
+                            .clipShape(Capsule())
+                        Spacer()
+                    }
+                    Text(message.content)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(Color(hex: "7A2308"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 7) {
+                        Spacer()
+                        Button("复制") {
+                            UIPasteboard.general.string = message.content
+                            store.showToast("已复制")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(hex: "7D3F1C"))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.6))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "9E4D20").opacity(0.22), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(AijuTheme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         } else {
             VStack(alignment: .leading, spacing: 5) {
-                Text("导演")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(hex: "7A2308"))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(AijuTheme.primarySoft.opacity(0.85))
-                    .clipShape(Capsule())
+                HStack {
+                    Text("导演")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(hex: "7A2308"))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(AijuTheme.primarySoft.opacity(0.85))
+                        .clipShape(Capsule())
+                    Spacer()
+                }
                 if message.streaming {
                     HStack(spacing: 5) {
                         ProgressView().scaleEffect(0.55)
@@ -506,109 +871,102 @@ struct AgentBubbleView: View {
 }
 
 struct IdeaSuggestionsPanelView: View {
+    @EnvironmentObject var store: StudioStore
     let style: String
     let onPick: (String) -> Void
 
-    @State private var batchIndex = 0
-    @State private var currentIndex = 0
-    private let timer = Timer.publish(every: 4.5, on: .main, in: .common).autoconnect()
-
-    private var prompts: [String] {
-        PromptLibrary.batch(style, index: batchIndex)
-    }
+    private var state: DirectorIdeaPromptsState { store.directorIdeaPrompts }
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 5) {
-                Text("✦ AI 灵感提示 · 点击填入")
-                    .font(.system(size: 11.5, weight: .heavy))
-                    .foregroundColor(Color(hex: "9A481C"))
-                    .lineLimit(1)
-                Text(style)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(Color(hex: "79563D"))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.75))
-                    .overlay(Capsule().stroke(Color(hex: "C4662F").opacity(0.2), lineWidth: 1))
+        if !store.isLoggedIn {
+            EmptyView()
+        } else {
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    Text("✦ AI 灵感提示 · 点击让导演开写")
+                        .font(.system(size: 11.5, weight: .heavy))
+                        .foregroundColor(Color(hex: "9A481C"))
+                        .lineLimit(1)
+                    Text(style)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(Color(hex: "79563D"))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.75))
+                        .overlay(Capsule().stroke(Color(hex: "C4662F").opacity(0.2), lineWidth: 1))
+                        .clipShape(Capsule())
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("↻ 换一批") {
+                        store.refreshIdeaSuggestions(style: style)
+                    }
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(Color(hex: "5F4B3B"))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color(hex: "FFFDF9"))
+                    .overlay(Capsule().stroke(Color(hex: "704F32").opacity(state.loading ? 0.10 : 0.2), lineWidth: 1))
                     .clipShape(Capsule())
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("↻ 换一批") {
-                    let count = PromptLibrary.batchCount(style)
-                    batchIndex = count > 0 ? (batchIndex + 1) % count : 0
-                    currentIndex = 0
+                    .buttonStyle(.plain)
+                    .disabled(state.loading)
                 }
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundColor(Color(hex: "5F4B3B"))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color(hex: "FFFDF9"))
-                .overlay(Capsule().stroke(Color(hex: "704F32").opacity(0.2), lineWidth: 1))
-                .clipShape(Capsule())
-                .buttonStyle(.plain)
-            }
 
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(prompts.enumerated()), id: \.offset) { entry in
-                            let index = entry.offset
-                            let text = entry.element
-                            Button {
-                                onPick(text)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(text)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(Color(hex: "33261C"))
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer(minLength: 2)
-                                    ZStack {
-                                        Circle()
-                                            .fill(AijuTheme.primarySoft)
-                                            .frame(width: 26, height: 26)
-                                        Text("↗")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundColor(Color(hex: "7A2308"))
+                if state.prompts.isEmpty {
+                    HStack {
+                        Text(state.notice.isEmpty ? (state.loading ? "AI 正在生成灵感提示…" : "") : state.notice)
+                            .font(.system(size: 11))
+                            .foregroundColor(Color(hex: "6D5948"))
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .frame(height: 50)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(state.prompts.enumerated()), id: \.offset) { _, text in
+                                Button {
+                                    onPick(text)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(text)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(Color(hex: "33261C"))
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer(minLength: 2)
+                                        ZStack {
+                                            Circle()
+                                                .fill(AijuTheme.primarySoft)
+                                                .frame(width: 26, height: 26)
+                                            Text("↗")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundColor(Color(hex: "7A2308"))
+                                        }
                                     }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .frame(width: 285, height: 46, alignment: .leading)
+                                    .background(Color(hex: "FFFEFB"))
+                                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color(hex: "704F32").opacity(0.18), lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                    .shadow(color: Color(hex: "3D2716").opacity(0.04), radius: 2, y: 1)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .frame(width: 285, height: 46, alignment: .leading)
-                                .background(Color(hex: "FFFEFB"))
-                                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color(hex: "704F32").opacity(0.18), lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                .shadow(color: Color(hex: "3D2716").opacity(0.04), radius: 2, y: 1)
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                            .id(index)
                         }
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
-                }
-                .frame(height: 50)
-                .onReceive(timer) { _ in
-                    guard prompts.count > 1 else { return }
-                    currentIndex = (currentIndex + 1) % prompts.count
-                    withAnimation(.easeInOut(duration: 0.3)) {
-                        proxy.scrollTo(currentIndex, anchor: .leading)
-                    }
+                    .frame(height: 50)
                 }
             }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.clear)
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "C4662F").opacity(0.16), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: style) { _ in
-            batchIndex = 0
-            currentIndex = 0
-        }
-        .onChange(of: batchIndex) { _ in
-            currentIndex = 0
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color.clear)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "C4662F").opacity(0.16), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: style) { newStyle in
+                if store.isLoggedIn { store.loadIdeaSuggestions(style: newStyle) }
+            }
         }
     }
 }

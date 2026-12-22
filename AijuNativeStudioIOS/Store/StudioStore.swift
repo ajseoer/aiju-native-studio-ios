@@ -24,6 +24,20 @@ final class StudioStore: ObservableObject {
     @Published var directorChoice: DirectorChoiceState?
     @Published var directorProgress: String = ""
     @Published var autoScriptCheck: [String]? = nil
+    @Published var directorTask = DirectorTaskState()
+    @Published var directorTimeline: [DirectorTimelineStep] = []
+    @Published var directorEpisodes: [DirectorEpisode] = []
+    @Published var directorActiveTimeline: Int = -1
+    @Published var directorIdeaPrompts = DirectorIdeaPromptsState()
+    private var directorTaskTickerTask: Task<Void, Never>?
+    private var directorTaskHideTask: Task<Void, Never>?
+    private var directorTaskStartedAt: Date?
+    private var activeDirectorTaskToken = 0
+    private var pendingTaskSuccessTitle = ""
+    private var directorRetryAction: (() -> Void)?
+    private var suggestTask: Task<Void, Never>?
+    private var suggestSeq = 0
+    private var directorIdeaHistory: [String: [String]] = [:]
     private var directorIdea: String = ""
     private var directorStyle: String = PromptLibrary.defaultStyle
     private var directorTotal: Int = PromptLibrary.defaultTotalSeconds
@@ -31,6 +45,9 @@ final class StudioStore: ObservableObject {
     private var directorBible: [String: Any]?
     private var directorOutline: String = ""
     private var directorEpisode: Int = 1
+    private var directorScript: String = ""
+    private var directorStage: String = "idle"
+    private var directorEpisodesMap: [Int: String] = [:]
     private var directorLastGenreOptions: [String] = []
     private let fallbackMarketOptions: [String] = [
         "国内市场：中文语境，面向红果/抖音等竖屏短剧平台，强情绪快节奏，尺度偏安全",
@@ -1016,23 +1033,32 @@ final class StudioStore: ObservableObject {
         agentMessages = [
             AgentMessage(
                 role: "assistant",
-                content: "我是短剧总导演 Agent。你只需要给一个想法，剩下的交给我一步步拆成能直接拍的剧本。\n\n【输入怎么写】主角是谁 + 遇到什么困境 + 最想要的反转或爽点。\n例：现代医生穿成冷宫弃妃，太后寿宴上有人窒息，太医不敢碰凤体，她冒险施救并赌命翻案。\n\n【接下来会发生什么】我会先根据你的想法给出 3 个短剧样式/故事方向（含题材、核心设定、主角、主要矛盾、开头钩子和结局）；你可以选①、点「①+②混搭」、点「↻ 换一批」再发散或自己写；选定后我再写核心设定、分集大纲和第 1 集。\n\n过程中随时可以：直接输入新想法重开、修改风格、点「你来定」，或按停止按钮中断。"
+                content: "我是短剧总导演 Agent。你只需要给一个想法，剩下的交给我一步步拆成能直接拍的剧本。\n\n【输入怎么写】主角是谁 + 遇到什么困境 + 最想要的反转或爽点。\n例：现代医生穿成冷宫弃妃，太后寿宴上有人窒息，太医不敢碰凤体，她冒险施救并赌命翻案。\n\n【接下来会发生什么】我会先根据你的想法给出 3 个短剧样式/故事方向（含题材、核心设定、主角、主要矛盾、开头钩子和结局）；你可以选①、点「①+②混搭」、点「↻ 换一批」再发散或自己写；选定后我再写核心设定、分集大纲和第 1 集。\n\n过程中随时可以：直接输入新想法重开、修改风格、点「你来定」，或按方块按钮停止生成。"
             )
         ]
     }
 
     private func resetDirectorState(idea: String = "", style: String = PromptLibrary.defaultStyle, total: Int = PromptLibrary.defaultTotalSeconds) {
+        activeDirectorTaskToken += 1
+        clearDirectorTaskProgress()
         directorIdea = idea
         directorStyle = style
         directorTotal = total
         directorAnswers = [:]
         directorBible = nil
         directorOutline = ""
+        directorScript = ""
+        directorStage = "idle"
         directorEpisode = 1
+        directorEpisodesMap = [:]
         directorLastGenreOptions = []
+        directorRetryAction = nil
+        pendingTaskSuccessTitle = ""
         directorChoice = nil
         directorProgress = ""
         autoScriptCheck = nil
+        directorActiveTimeline = -1
+        refreshDirectorTimeline()
     }
 
     func resetAgentConversation() {
@@ -1040,6 +1066,8 @@ final class StudioStore: ObservableObject {
         agentMessages = []
         resetDirectorState()
         ensureAgentGreeting()
+        directorActiveTimeline = -1
+        loadIdeaSuggestions(style: PromptLibrary.defaultStyle, force: true)
         showToast("已重来，Agent 对话已重置")
     }
 
@@ -1050,8 +1078,10 @@ final class StudioStore: ObservableObject {
         }
     }
 
-    private func appendAgentFile(_ title: String, _ meta: String, _ content: String, open: Bool = false) {
-        agentMessages.append(AgentMessage(role: "assistant", content: content, fileTitle: title, fileMeta: meta, fileOpen: open))
+    private func appendAgentFile(_ title: String, _ meta: String, _ content: String, open: Bool = false, actions: Bool = false) {
+        let target = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        agentMessages.removeAll { ($0.fileTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }
+        agentMessages.append(AgentMessage(role: "assistant", content: content, fileTitle: title, fileMeta: meta, fileOpen: open, fileActions: actions))
     }
 
     private func directorStateJson() -> [String: Any] {
@@ -1063,8 +1093,8 @@ final class StudioStore: ObservableObject {
             "questions": [[String: Any]](),
             "has_bible": directorBible != nil,
             "has_outline": !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            "episode_count": 0,
-            "last_episode_tail": ""
+            "episode_count": directorEpisodesMap.count,
+            "last_episode_tail": String(directorScript.suffix(600))
         ]
     }
 
@@ -1108,26 +1138,152 @@ final class StudioStore: ObservableObject {
         return reply
     }
 
-    private func launchDirectorTask(progress: String, _ work: @escaping () async throws -> Void) {
+    private func refreshDirectorTimeline() {
+        let answerKeys = ["market", "audience", "lead", "genre"]
+        let answerCount = answerKeys.filter { !(directorAnswers[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        let answersReady = answerCount >= 3 && answerCount == answerKeys.count
+        let hasProgress = directorStage != "idle" || !directorIdea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !directorAnswers.isEmpty || directorBible != nil || !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !directorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !directorEpisodesMap.isEmpty
+        if !hasProgress {
+            directorTimeline = []
+        } else {
+            directorTimeline = [
+                DirectorTimelineStep(label: "定基调", done: answersReady, running: directorStage == "questions"),
+                DirectorTimelineStep(label: "核心设定选项", done: directorBible != nil, running: directorStage == "bible" || directorStage == "bible_choice"),
+                DirectorTimelineStep(label: "分集大纲选项", done: !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, running: directorStage == "outline" || directorStage == "outline_choice"),
+                DirectorTimelineStep(label: "写第 \(directorEpisode) 集", done: !directorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, running: directorStage == "writing"),
+                DirectorTimelineStep(label: "交付", done: false, running: directorStage == "summary")
+            ]
+        }
+        directorEpisodes = directorEpisodesMap.keys.sorted().map { DirectorEpisode(no: $0, text: directorEpisodesMap[$0] ?? "") }
+    }
+
+    private func startDirectorTaskProgress(_ title: String, token: Int) {
+        guard token == activeDirectorTaskToken else { return }
+        directorTaskTickerTask?.cancel()
+        directorTaskHideTask?.cancel()
+        directorTaskStartedAt = Date()
+        directorTask = DirectorTaskState(visible: true, status: "running", title: title.isEmpty ? "正在处理…" : title, message: "正在请求云端模型，通常需要 10–40 秒，请不要关闭页面。", elapsedSec: 0, progress: 0.08, canRetry: false)
+        directorTaskTickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self = self else { break }
+                if token != self.activeDirectorTaskToken { break }
+                let cur = self.directorTask
+                if cur.status != "running" { break }
+                let sec = max(0, Int(Date().timeIntervalSince(self.directorTaskStartedAt ?? Date())))
+                let next = min(0.90, cur.progress + max(0.006, (0.90 - cur.progress) * 0.045))
+                let msg = sec >= 15 ? "模型还在生成，请再稍等一会儿；完成后会显示成功，失败会显示原因和重试按钮。" : cur.message
+                self.directorTask = DirectorTaskState(visible: true, status: "running", title: cur.title, message: msg, elapsedSec: sec, progress: next, canRetry: false)
+            }
+        }
+    }
+
+    private func succeedDirectorTaskProgress(_ text: String, token: Int) {
+        guard token == activeDirectorTaskToken else { return }
+        directorTaskTickerTask?.cancel()
+        directorTaskHideTask?.cancel()
+        let sec = max(0, Int(Date().timeIntervalSince(directorTaskStartedAt ?? Date())))
+        directorTask = DirectorTaskState(visible: true, status: "success", title: "✓ " + (text.isEmpty ? "生成成功" : text), message: "已完成" + (sec > 0 ? "，共等待 \(sec) 秒。" : "。"), elapsedSec: sec, progress: 1.0, canRetry: false)
+        AijuFeedback.shared.success()
+        directorTaskHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self = self else { return }
+            if token == self.activeDirectorTaskToken && self.directorTask.status == "success" {
+                self.directorTask.visible = false
+            }
+        }
+    }
+
+    private func failDirectorTaskProgress(_ message: String, token: Int) {
+        guard token == activeDirectorTaskToken else { return }
+        directorTaskTickerTask?.cancel()
+        directorTaskHideTask?.cancel()
+        let sec = max(0, Int(Date().timeIntervalSince(directorTaskStartedAt ?? Date())))
+        directorTask = DirectorTaskState(visible: true, status: "fail", title: "✗ 生成失败", message: message.isEmpty ? "请求失败，请重试" : message, elapsedSec: sec, progress: 1.0, canRetry: directorRetryAction != nil)
+        AijuFeedback.shared.failure()
+    }
+
+    private func stopDirectorTaskProgress(token: Int) {
+        guard token == activeDirectorTaskToken else { return }
+        directorTaskTickerTask?.cancel()
+        directorTaskHideTask?.cancel()
+        let sec = max(0, Int(Date().timeIntervalSince(directorTaskStartedAt ?? Date())))
+        directorTask = DirectorTaskState(visible: true, status: "stopped", title: "■ 已停止当前生成", message: "已停止，可重新发送。", elapsedSec: sec, progress: 1.0, canRetry: false)
+        directorTaskHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self = self else { return }
+            if token == self.activeDirectorTaskToken && self.directorTask.status == "stopped" {
+                self.directorTask.visible = false
+            }
+        }
+    }
+
+    private func clearDirectorTaskProgress() {
+        directorTaskTickerTask?.cancel(); directorTaskTickerTask = nil
+        directorTaskHideTask?.cancel(); directorTaskHideTask = nil
+        directorTask = DirectorTaskState()
+    }
+
+    func retryDirectorTask() {
+        guard !isStreaming else { return }
+        directorRetryAction?()
+    }
+
+    private func launchDirectorTask(progress: String, successTitle: String = "处理完成", retry: (() -> Void)? = nil, _ work: @escaping () async throws -> Void) {
         streamTask?.cancel()
+        activeDirectorTaskToken += 1
+        let token = activeDirectorTaskToken
+        directorRetryAction = retry
+        pendingTaskSuccessTitle = successTitle
         isStreaming = true
         directorProgress = progress
+        startDirectorTaskProgress(progress, token: token)
         streamTask = Task { [weak self] in
             guard let self = self else { return }
             do {
                 try await work()
+                let title = self.pendingTaskSuccessTitle.isEmpty ? successTitle : self.pendingTaskSuccessTitle
+                self.succeedDirectorTaskProgress(title, token: token)
             } catch is CancellationError {
-                self.agentMessages.append(AgentMessage(role: "assistant", content: "已停止生成，可以调整想法后重新发送。"))
-                self.showToast("已停止生成")
+                if token == self.activeDirectorTaskToken {
+                    self.stopDirectorTaskProgress(token: token)
+                    self.agentMessages.append(AgentMessage(role: "assistant", content: "已停止生成，可以调整想法后重新发送。"))
+                    self.showToast("已停止生成")
+                }
             } catch {
-                let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
-                self.agentMessages.append(AgentMessage(role: "assistant", content: "请求失败：\(msg)"))
-                self.showToast("Agent 请求失败")
+                if token == self.activeDirectorTaskToken {
+                    let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                    self.failDirectorTaskProgress(msg, token: token)
+                    self.agentMessages.append(AgentMessage(role: "assistant", content: "请求失败：\(msg)"))
+                    self.showToast("Agent 请求失败：\(msg)")
+                }
             }
-            self.isStreaming = false
-            self.directorProgress = ""
-            self.streamTask = nil
+            if token == self.activeDirectorTaskToken {
+                self.isStreaming = false
+                self.directorProgress = ""
+                self.streamTask = nil
+            }
         }
+    }
+
+    private func runDirectorAgentTurn(_ message: String, progress: String) {
+        launchDirectorTask(progress: progress, retry: { [weak self] in
+            self?.runDirectorAgentTurn(message, progress: progress)
+        }) { [weak self] in
+            guard let self = self else { return }
+            let data = try await self.directorAgentRequest(message)
+            try await self.handleDirectorAgentData(data)
+        }
+    }
+
+    private func isDirectorContinuationCommand(_ text: String) -> Bool {
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return false }
+        let p1 = "^(继续|继续写|继续生成|续集|续写|接着写|接着|下一集|下一话|下一段|再来一集|再写一集|写下一集|生成下一集|重写第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集|修改第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集|第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集|写第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集|生成第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集)"
+        let p2 = "(继续写|续写|接着写|下一集|下一话|续集|写第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集|生成第\\s*[0-9一二三四五六七八九十两]{1,3}\\s*集)"
+        return s.range(of: p1, options: .regularExpression) != nil || s.range(of: p2, options: .regularExpression) != nil
     }
 
     func submitPrompt(prompt: String, style: String, totalSeconds: Int) {
@@ -1149,13 +1305,29 @@ final class StudioStore: ObservableObject {
             startDirectorEpisodeWrite(clean)
             return
         }
-        resetDirectorState(idea: clean, style: styleName, total: total)
-        agentMessages.append(AgentMessage(role: "user", content: clean))
-        launchDirectorTask(progress: "导演正在理解你的想法，准备生成 3 个短剧样式/故事方向…") { [weak self] in
-            guard let self = self else { return }
-            let data = try await self.directorAgentRequest(clean)
-            try await self.handleDirectorAgentData(data)
+        if !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isDirectorContinuationCommand(clean) {
+            _ = clean
+            let lastNo = directorEpisodesMap.keys.max() ?? directorEpisode
+            if clean.contains("重写") || clean.contains("修改") {
+                if let r = clean.range(of: "第\\s*([0-9一二三四五六七八九十两]{1,3})\\s*集", options: .regularExpression) {
+                    let seg = String(clean[r]).replacingOccurrences(of: "第", with: "").replacingOccurrences(of: "集", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    directorEpisode = max(1, Int(seg) ?? directorEpisode)
+                }
+            } else if !directorEpisodesMap.isEmpty {
+                directorEpisode = lastNo
+            }
+            directorChoice = nil
+            directorStage = directorEpisodesMap.isEmpty && !clean.contains("写") ? "outline" : "writing"
+            refreshDirectorTimeline()
+            agentMessages.append(AgentMessage(role: "user", content: clean))
+            runDirectorAgentTurn(clean, progress: "导演正在理解你的想法，重新思考下一步…")
+            return
         }
+        resetDirectorState(idea: clean, style: styleName, total: total)
+        directorStage = "questions"
+        refreshDirectorTimeline()
+        agentMessages.append(AgentMessage(role: "user", content: clean))
+        runDirectorAgentTurn(clean, progress: "导演正在理解你的想法，准备生成 3 个短剧样式/故事方向…")
     }
 
     private func handleDirectorAgentData(_ data: [String: Any]) async throws {
@@ -1178,10 +1350,13 @@ final class StudioStore: ObservableObject {
             let key = ((data["question_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? (q?["key"] as? String) ?? "genre"
             if let choice = parseGenreChoice(q, key: key) {
                 directorChoice = choice
-                directorLastGenreOptions = choice.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
+                if key == "genre" { directorLastGenreOptions = choice.options.map { $0.raw.isEmpty ? $0.title : $0.raw } }
             } else if reply.isEmpty {
                 agentMessages.append(AgentMessage(role: "assistant", content: "请继续回答导演的问题。"))
             }
+            directorStage = "questions"
+            pendingTaskSuccessTitle = "定基调问题已生成"
+            refreshDirectorTimeline()
         case "generate_bible":
             try await requestBibleOptions(refresh: false)
         case "generate_outline":
@@ -1191,7 +1366,14 @@ final class StudioStore: ObservableObject {
             try await writeDirectorEpisode(ep: ep)
         default:
             directorChoice = nil
+            pendingTaskSuccessTitle = "处理完成"
             if reply.isEmpty { agentMessages.append(AgentMessage(role: "assistant", content: "收到。")) }
+            if !directorEpisodesMap.isEmpty {
+                showDirectorNextEpisodeCard()
+            } else if !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showDirectorWriteConfirm()
+            }
+            refreshDirectorTimeline()
         }
     }
 
@@ -1203,6 +1385,10 @@ final class StudioStore: ObservableObject {
         for (i, item) in arr.enumerated() {
             let raw = String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty { continue }
+            if key != "genre" {
+                opts.append(DirectorChoiceOption(index: i, title: raw, fields: [], raw: raw))
+                continue
+            }
             let parts = raw.components(separatedBy: CharacterSet(charactersIn: "｜|")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             var fields: [[String]] = []
             var title = ""
@@ -1378,7 +1564,7 @@ final class StudioStore: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    private func buildEpisodeInstruction() -> String {
+    private func buildEpisodeInstruction(ep: Int = 1) -> String {
         let total = max(45, min(270, directorTotal))
         let nSeg = max(1, Int(round(Double(total) / 45.0)))
         let minChars = max(300, Int(round(Double(total) * 7.0)))
@@ -1388,12 +1574,19 @@ final class StudioStore: ObservableObject {
         lines.append("【分集大纲】\n\(directorOutline)")
         lines.append("【用户想法】\n\(directorIdea)")
         lines.append("【当前风格】\(directorStyle)")
-        lines.append("写第 1 集。只输出正文，段头必须写【第N段｜45秒】，台词写成 角色名：<d>[Chinese] 台词</d>。")
+        lines.append("写第 \(ep) 集。只输出正文，段头必须写【第N段｜45秒】，台词写成 角色名：<d>[Chinese] 台词</d>。")
         lines.append("本集总时长 \(total) 秒，每段45秒，必须且只能写正好 \(nSeg) 段：" + (1...nSeg).map { "【第\($0)段｜45秒】" }.joined())
         lines.append("每段只能出现1个说话人，由同一人连续说4-8句，总字数70-130字，每句不超过22字；其他角色只写动作/表情反应，绝不写台词。")
         lines.append("每段写完整事件链：目标→阻碍→策略/反转→可见结果→更强钩子；动作、道具、走位、表情反应和结果写清楚；对白与动作比例接近1:1；整集正文不少于 \(minChars) 字。")
         lines.append("人物姓名、性别年龄、身份、固定服装发型和声音严格按核心设定人物锁定表执行；禁止旁白、心理活动、字幕、可读长文字、Markdown 和制作术语。")
         lines.append("结尾停在大纲指定的钩子画面；发现格式或人物问题先在内部改好再输出，不输出自检过程。")
+        if ep > 1 {
+            let prev = directorEpisodesMap[ep - 1] ?? directorScript
+            if !prev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lines.append("【上一集结尾】")
+                lines.append(String(prev.suffix(1200)))
+            }
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -1401,18 +1594,28 @@ final class StudioStore: ObservableObject {
         let refreshInfo = refresh ? (directorChoice?.options.map { o in
             [o.title, (o.json?["protagonist"] as? String) ?? "", (o.json?["antagonist"] as? String) ?? ""].filter { !$0.isEmpty }.joined(separator: "：")
         }.joined(separator: "；") ?? "") : ""
+        directorStage = "bible"
+        refreshDirectorTimeline()
         directorProgress = "正在生成 3 个核心设定选项…"
         let reply = try await directorAssistantRequest(buildBibleInstruction(refreshInfo: String(refreshInfo.prefix(500))))
         guard let parsed = parseBibleOptions(reply) else { throw VoiceApiError("导演没有返回可用的核心设定选项") }
         directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定选项（3 选 1）", question: "请选择一个核心设定方向，选定后继续生成分集大纲选项。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        directorStage = "bible_choice"
+        pendingTaskSuccessTitle = refresh ? "已换一批核心设定选项" : "已生成 \(parsed.options.count) 个核心设定选项"
+        refreshDirectorTimeline()
     }
 
     private func requestOutlineOptions(refresh: Bool) async throws {
         let refreshInfo = refresh ? (directorChoice?.options.map { "\($0.title)：\(String($0.outline.prefix(80)))" }.joined(separator: "；") ?? "") : ""
+        directorStage = "outline"
+        refreshDirectorTimeline()
         directorProgress = "正在生成 3 个分集大纲选项…"
         let reply = try await directorAssistantRequest(buildOutlineInstruction(refreshInfo: String(refreshInfo.prefix(600))))
         guard let parsed = parseOutlineOptions(reply) else { throw VoiceApiError("导演没有返回可用的分集大纲选项") }
         directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲选项（3 选 1）", question: "请选择一个分集大纲方向，选定后继续写第 1 集。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        directorStage = "outline_choice"
+        pendingTaskSuccessTitle = refresh ? "已换一批分集大纲选项" : "已生成 \(parsed.options.count) 个分集大纲选项"
+        refreshDirectorTimeline()
     }
 
     private func directorCharacters(reply: String) -> [CharacterProfile] {
@@ -1461,15 +1664,22 @@ final class StudioStore: ObservableObject {
 
     private func writeDirectorEpisode(ep: Int) async throws {
         directorChoice = nil
+        directorEpisode = ep
+        directorStage = "writing"
+        refreshDirectorTimeline()
         directorProgress = "正在写第 \(ep) 集…"
-        var reply = try await directorAssistantRequest(buildEpisodeInstruction())
+        var reply = try await directorAssistantRequest(buildEpisodeInstruction(ep: ep))
         if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw VoiceApiError("模型没有返回第 \(ep) 集正文")
         }
         var chars = directorCharacters(reply: reply)
         reply = await repairEpisodeHardRules(reply: reply, names: chars.map { $0.name }, ep: ep)
+        if chars.isEmpty { chars = directorCharacters(reply: reply) }
         let segments = ScriptAnalyzer.parseSegments(reply)
         let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
+        directorScript = reply
+        directorEpisodesMap[ep] = reply
+        if let last = directorEpisodesMap.keys.max() { directorEpisode = last }
         if looksLikeScript && !segments.isEmpty {
             var pid = currentProject?.id
             if pid == nil || currentProject?.isDemo == true {
@@ -1477,7 +1687,6 @@ final class StudioStore: ObservableObject {
                 let shortName = String((title.isEmpty ? directorIdea : title).prefix(12))
                 pid = createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
             }
-            if chars.isEmpty { chars = directorCharacters(reply: reply) }
             if let targetID = pid, let index = projects.firstIndex(where: { $0.id == targetID }) {
                 projects[index].segments = segments
                 projects[index].characters = chars
@@ -1503,11 +1712,26 @@ final class StudioStore: ObservableObject {
                 autoScriptCheck = lines
                 scheduleAutoGitRuleLoop(projectId: targetID)
             }
-            appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
             showToast("自动剧本检查完成")
         } else {
-            appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
+            showToast("第 \(ep) 集已生成")
         }
+        directorStage = "episode"
+        pendingTaskSuccessTitle = "第 \(ep) 集已生成"
+        appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true, actions: true)
+        refreshDirectorTimeline()
+        showDirectorNextEpisodeCard()
+    }
+
+    private func showDirectorWriteConfirm() {
+        directorChoice = DirectorChoiceState(stage: "write_confirm", title: "分集大纲已生成", question: "已停在这里，不会自动写第 1 集；手动点按钮或在输入框发送「写第1集」开始。", options: [], recommended: 0, reason: "")
+    }
+
+    private func showDirectorNextEpisodeCard() {
+        let eps = directorEpisodesMap.keys.sorted()
+        guard let lastNo = eps.last else { return }
+        let nextNo = lastNo + 1
+        directorChoice = DirectorChoiceState(stage: "episode_next", title: "第 \(lastNo) 集已生成", question: "继续写第 \(nextNo) 集，会自动承接上一集结尾、人物设定和分集大纲。", options: [], recommended: 0, reason: "", episodeNo: lastNo)
     }
 
     private func sendDirectorConfirm() {
@@ -1517,11 +1741,9 @@ final class StudioStore: ObservableObject {
             .joined(separator: "；")
         let msg = "确认回答：\(parts)"
         agentMessages.append(AgentMessage(role: "user", content: msg))
-        launchDirectorTask(progress: "正在生成核心设定与项目守则…") { [weak self] in
-            guard let self = self else { return }
-            let data = try await self.directorAgentRequest(msg)
-            try await self.handleDirectorAgentData(data)
-        }
+        directorStage = "bible"
+        refreshDirectorTimeline()
+        runDirectorAgentTurn(msg, progress: "正在生成核心设定与项目守则…")
     }
 
     private func applyGenreAndContinue(_ genreValue: String) {
@@ -1531,6 +1753,8 @@ final class StudioStore: ObservableObject {
         let strong = (directorStyle + " " + directorIdea).range(of: "励志逆袭|战神归来|逆袭", options: .regularExpression) != nil
         directorAnswers["audience"] = fallbackAudienceOptions[strong ? 1 : 0]
         directorAnswers["lead"] = fallbackLeadOptions[strong ? 1 : 0]
+        directorStage = "bible"
+        refreshDirectorTimeline()
         sendDirectorConfirm()
     }
 
@@ -1538,18 +1762,48 @@ final class StudioStore: ObservableObject {
         if isStreaming { return }
         if directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         directorChoice = nil
+        directorStage = "writing"
+        refreshDirectorTimeline()
         agentMessages.append(AgentMessage(role: "user", content: message))
-        launchDirectorTask(progress: "正在写第 1 集…") { [weak self] in
-            guard let self = self else { return }
-            let data = try await self.directorAgentRequest(message)
-            try await self.handleDirectorAgentData(data)
-        }
+        runDirectorAgentTurn(message, progress: "正在写第 1 集…")
     }
 
     func confirmWriteDirectorEpisode() {
         if isStreaming { return }
         if directorChoice?.stage != "write_confirm" { return }
         startDirectorEpisodeWrite("写第1集")
+    }
+
+    func submitDirectorGenreText(_ value: String) {
+        guard !isStreaming, let choice = directorChoice, choice.stage == "genre" else { return }
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return }
+        applyGenreAndContinue(resolveDirectorGenreInput(raw, choice: choice))
+    }
+
+    private func resolveDirectorGenreInput(_ input: String, choice: DirectorChoiceState) -> String {
+        let s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let glyphs = Array("①②③④⑤")
+        var nums: [Int] = []
+        for ch in s {
+            var idx = glyphs.firstIndex(of: ch)
+            if idx == nil, let d = Int(String(ch)), d >= 1, d <= 5 { idx = d - 1 }
+            if let idx = idx, idx < choice.options.count, !nums.contains(idx) { nums.append(idx) }
+        }
+        let hasMix = s.range(of: "混搭|组合|结合|融合|\\+|＋", options: .regularExpression) != nil
+        if nums.count >= 2 && hasMix {
+            let picked = nums.prefix(2).map { i -> String in
+                let opt = choice.options[i]
+                let raw = opt.raw.isEmpty ? opt.title : opt.raw
+                return "【\(glyphs[i])】\(String(raw.prefix(170)))"
+            }.joined(separator: "；")
+            return "混搭融合以下方向：\(picked)"
+        }
+        if nums.count == 1 && s.range(of: "^[选]?\\s*[①②③④⑤1-5]\\s*[号方向]?$", options: .regularExpression) != nil {
+            let opt = choice.options[nums[0]]
+            return opt.raw.isEmpty ? opt.title : opt.raw
+        }
+        return s
     }
 
     func chooseDirectorOption(_ index: Int) {
@@ -1565,17 +1819,18 @@ final class StudioStore: ObservableObject {
             appendAgentFile("03 核心设定/设定.md", "已生成", formatDirectorBible())
             let protagonist = String(((bible["protagonist"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
             agentMessages.append(AgentMessage(role: "assistant", content: "已选择核心设定方向「\(opt.title)」" + (protagonist.isEmpty ? "" : "：\(protagonist)")))
-            launchDirectorTask(progress: "正在拟分集大纲选项…") { [weak self] in
-                guard let self = self else { return }
-                let data = try await self.directorAgentRequest("核心设定和项目守则已生成，继续")
-                try await self.handleDirectorAgentData(data)
-            }
+            directorStage = "bible"
+            refreshDirectorTimeline()
+            runDirectorAgentTurn("核心设定和项目守则已生成，继续", progress: "正在拟分集大纲选项…")
         case "outline":
             directorChoice = nil
-            directorOutline = opt.outline
-            appendAgentFile("分集大纲.md", "已生成", opt.outline)
+            directorOutline = opt.outline.trimmingCharacters(in: .whitespacesAndNewlines)
+            if directorOutline.isEmpty { return }
+            appendAgentFile("分集大纲.md", "已生成", directorOutline)
             agentMessages.append(AgentMessage(role: "assistant", content: "已选择分集大纲方向「\(opt.title)」，接下来按这份大纲写第 1 集。"))
-            directorChoice = DirectorChoiceState(stage: "write_confirm", title: "分集大纲已生成", question: "已停在这里，不会自动写第 1 集；手动点按钮或在输入框发送「写第1集」开始。", options: [], recommended: 0, reason: "")
+            directorStage = "outline"
+            refreshDirectorTimeline()
+            showDirectorWriteConfirm()
         case "write_confirm":
             confirmWriteDirectorEpisode()
         default:
@@ -1608,7 +1863,7 @@ final class StudioStore: ObservableObject {
         guard !isStreaming, let choice = directorChoice else { return }
         switch choice.stage {
         case "genre":
-            launchDirectorTask(progress: "正在换一批短剧样式方向…") { [weak self] in
+            launchDirectorTask(progress: "正在换一批短剧样式方向…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
                 guard let self = self else { return }
                 let avoid = self.directorLastGenreOptions.joined(separator: "、")
                 let payload: [String: Any] = [
@@ -1629,18 +1884,164 @@ final class StudioStore: ObservableObject {
                 }
                 self.directorChoice = parsed
                 self.directorLastGenreOptions = parsed.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
+                self.directorStage = "questions"
+                self.pendingTaskSuccessTitle = "已换一批短剧样式方向"
+                self.refreshDirectorTimeline()
             }
         case "bible":
-            launchDirectorTask(progress: "正在换一批核心设定选项…") { [weak self] in
+            launchDirectorTask(progress: "正在换一批核心设定选项…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
                 try await self?.requestBibleOptions(refresh: true)
             }
         case "outline":
-            launchDirectorTask(progress: "正在换一批分集大纲选项…") { [weak self] in
+            launchDirectorTask(progress: "正在换一批分集大纲选项…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
                 try await self?.requestOutlineOptions(refresh: true)
             }
         default:
             break
         }
+    }
+
+    func rewriteDirectorEpisode(_ epNo: Int = 1) {
+        guard !isStreaming else { return }
+        guard directorBible != nil, !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let ep = max(1, epNo)
+        directorChoice = nil
+        directorEpisode = ep
+        directorStage = "writing"
+        refreshDirectorTimeline()
+        agentMessages.append(AgentMessage(role: "user", content: "重写第\(ep)集"))
+        runDirectorAgentTurn("重写第\(ep)集", progress: "正在重写第 \(ep) 集…")
+    }
+
+    func continueNextDirectorEpisode() {
+        guard !isStreaming else { return }
+        let lastNo = directorEpisodesMap.keys.max() ?? directorEpisode
+        let nextNo = lastNo + 1
+        directorChoice = nil
+        directorStage = "writing"
+        refreshDirectorTimeline()
+        agentMessages.append(AgentMessage(role: "user", content: "继续写第\(nextNo)集"))
+        runDirectorAgentTurn("继续写第\(nextNo)集", progress: "正在写第 \(nextNo) 集…")
+    }
+
+    func revealDirectorTimelineStep(_ idx: Int) {
+        if isStreaming { return }
+        let step = max(0, min(4, idx))
+        directorActiveTimeline = step
+        switch step {
+        case 0:
+            let tone = formatToneFile()
+            if tone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { showToast("这一步还没有生成内容"); return }
+            if !revealFileCard("定基调.md") { appendAgentFile("定基调.md", "已确认", tone) }
+        case 1:
+            if directorBible == nil { showToast("核心设定还没有生成"); return }
+            if !revealFileCard("03 核心设定/设定.md") { appendAgentFile("03 核心设定/设定.md", "已生成", formatDirectorBible()) }
+        case 2:
+            if directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { showToast("分集大纲还没有生成"); return }
+            if !revealFileCard("分集大纲.md") { appendAgentFile("分集大纲.md", "已生成", directorOutline) }
+        case 3:
+            let no = max(1, directorEpisode)
+            let epText = directorEpisodesMap[no] ?? directorScript
+            if epText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { showToast("第 \(no) 集还没有生成"); return }
+            let title = "新剧定稿/第\(no)集.md"
+            if !revealFileCard(title) { appendAgentFile(title, "已生成", epText, open: true, actions: true) }
+        default:
+            showToast("交付总结还没有生成")
+        }
+    }
+
+    func openDirectorEpisode(_ no: Int) {
+        let n = max(1, no)
+        directorActiveTimeline = 3
+        guard let text = directorEpisodesMap[n] else { return }
+        let title = "新剧定稿/第\(n)集.md"
+        if !revealFileCard(title) { appendAgentFile(title, "已生成", text, open: true, actions: true) }
+    }
+
+    @discardableResult
+    private func revealFileCard(_ title: String) -> Bool {
+        let target = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var found = false
+        for i in agentMessages.indices {
+            if (agentMessages[i].fileTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target {
+                found = true
+                if !agentMessages[i].fileOpen {
+                    agentMessages[i].fileOpen = true
+                }
+            }
+        }
+        return found
+    }
+
+    private func formatToneFile() -> String {
+        var lines: [String] = []
+        if !directorIdea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines.append("故事想法：\(directorIdea)") }
+        lines.append("风格：\(directorStyle.isEmpty ? PromptLibrary.defaultStyle : directorStyle)")
+        lines.append("单集时长：\(directorTotal) 秒")
+        for (key, label) in [("market", "市场"), ("audience", "受众"), ("lead", "主角人设"), ("genre", "题材类型")] {
+            let v = (directorAnswers[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { lines.append("\(label)：\(v)") }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func loadIdeaSuggestions(style: String, force: Bool = false) {
+        guard voiceApi.hasToken else {
+            directorIdeaPrompts = DirectorIdeaPromptsState(style: style)
+            return
+        }
+        let s = style.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PromptLibrary.defaultStyle : style
+        let cur = directorIdeaPrompts
+        if !force && cur.style == s && cur.prompts.count >= 3 { return }
+        if !force && cur.loading && cur.style == s { return }
+        suggestTask?.cancel()
+        suggestSeq += 1
+        let seq = suggestSeq
+        directorIdeaPrompts = DirectorIdeaPromptsState(
+            prompts: cur.style == s ? cur.prompts : [],
+            loading: true,
+            notice: force ? "AI 正在换一批「\(s)」灵感提示…" : "AI 正在根据「\(s)」风格生成灵感提示…",
+            style: s
+        )
+        suggestTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let history = self.directorIdeaHistory[s] ?? []
+                let payload: [String: Any] = [
+                    "task": "novel_chat",
+                    "mode": "director_prompts",
+                    "style": s,
+                    "avoid": Array(history.suffix(12)),
+                    "state": ["style": s, "total_seconds": self.directorTotal],
+                    "total_seconds": self.directorTotal,
+                    "show_thinking": false
+                ]
+                let res = try await self.voiceApi.promoWait(payload: payload)
+                if seq != self.suggestSeq { return }
+                let data = (res["data"] as? [String: Any]) ?? res
+                if let err = data["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw VoiceApiError(err) }
+                let arr = (data["prompts"] as? [Any]) ?? []
+                let prompts = arr.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(3)
+                if prompts.count < 3 { throw VoiceApiError("AI 没有返回足够的灵感提示") }
+                let promptList = Array(prompts)
+                let prev = self.directorIdeaPrompts.prompts
+                if prev.count >= 3 && promptList.allSatisfy({ prev.contains($0) }) { throw VoiceApiError("AI 没有返回新的灵感提示") }
+                var hist = history
+                for p in promptList where !hist.contains(p) { hist.append(p) }
+                if hist.count > 30 { hist = Array(hist.suffix(30)) }
+                self.directorIdeaHistory[s] = hist
+                self.directorIdeaPrompts = DirectorIdeaPromptsState(prompts: promptList, loading: false, notice: "", style: s)
+            } catch is CancellationError {
+            } catch {
+                if seq != self.suggestSeq { return }
+                self.directorIdeaPrompts.loading = false
+                self.directorIdeaPrompts.notice = "AI 灵感暂时没生成出来，点「换一批」重试"
+            }
+        }
+    }
+
+    func refreshIdeaSuggestions(style: String) {
+        loadIdeaSuggestions(style: style, force: true)
     }
 
     func stopStreaming() {
