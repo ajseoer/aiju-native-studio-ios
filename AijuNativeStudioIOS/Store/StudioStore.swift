@@ -23,6 +23,7 @@ final class StudioStore: ObservableObject {
     @Published var isStreaming: Bool = false
     @Published var directorChoice: DirectorChoiceState?
     @Published var directorProgress: String = ""
+    @Published var autoScriptCheck: [String]? = nil
     private var directorIdea: String = ""
     private var directorStyle: String = PromptLibrary.defaultStyle
     private var directorTotal: Int = PromptLibrary.defaultTotalSeconds
@@ -1031,6 +1032,7 @@ final class StudioStore: ObservableObject {
         directorLastGenreOptions = []
         directorChoice = nil
         directorProgress = ""
+        autoScriptCheck = nil
     }
 
     func resetAgentConversation() {
@@ -1429,10 +1431,43 @@ final class StudioStore: ObservableObject {
         return out.isEmpty ? ScriptAnalyzer.extractCharacters(reply) : out
     }
 
+    private func buildRepairInstruction(issues: [String], reply: String, ep: Int) -> String {
+        var lines: [String] = []
+        lines.append("你是爱剧AI短剧导演，请只修复下面正文中的硬规则问题，其他剧情、人物、台词尽量保持不变。只输出修改后的完整第\(ep)集正文，不要解释，不要 markdown。")
+        lines.append("【需要修复的问题】\n" + issues.prefix(20).map { "- \($0)" }.joined(separator: "\n"))
+        lines.append("【输出格式】段头【第N段｜45秒】，台词写成 角色名：<d>[Chinese] 台词</d>；每段只能1个说话人、4-8句、总字数70-130字、每句不超过22字；每段写完整动作/道具/表情反应，结尾停在大纲指定钩子。")
+        lines.append("【上一版正文】\n" + String(reply.prefix(12000)))
+        return lines.joined(separator: "\n")
+    }
+
+    private func repairEpisodeHardRules(reply: String, names: [String], ep: Int) async -> String {
+        var best = reply
+        var bestIssues = ScriptCheckEngine.check(script: reply, characterNames: names).hard
+        if bestIssues.isEmpty { return best }
+        for round in 1...3 {
+            if bestIssues.isEmpty { break }
+            directorProgress = "检测到文稿格式/一致性问题，正在自动修复（\(round)/3）…"
+            guard let fixed = try? await directorAssistantRequest(buildRepairInstruction(issues: bestIssues, reply: best, ep: ep)), !fixed.isEmpty else { break }
+            let newIssues = ScriptCheckEngine.check(script: fixed, characterNames: names).hard
+            if newIssues.count < bestIssues.count {
+                best = fixed
+                bestIssues = newIssues
+            } else {
+                break
+            }
+        }
+        return best
+    }
+
     private func writeDirectorEpisode(ep: Int) async throws {
         directorChoice = nil
         directorProgress = "正在写第 \(ep) 集…"
-        let reply = try await directorAssistantRequest(buildEpisodeInstruction())
+        var reply = try await directorAssistantRequest(buildEpisodeInstruction())
+        if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw VoiceApiError("模型没有返回第 \(ep) 集正文")
+        }
+        var chars = directorCharacters(reply: reply)
+        reply = await repairEpisodeHardRules(reply: reply, names: chars.map { $0.name }, ep: ep)
         let segments = ScriptAnalyzer.parseSegments(reply)
         let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
         if looksLikeScript && !segments.isEmpty {
@@ -1442,17 +1477,34 @@ final class StudioStore: ObservableObject {
                 let shortName = String((title.isEmpty ? directorIdea : title).prefix(12))
                 pid = createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
             }
+            if chars.isEmpty { chars = directorCharacters(reply: reply) }
             if let targetID = pid, let index = projects.firstIndex(where: { $0.id == targetID }) {
-                let chars = directorCharacters(reply: reply)
                 projects[index].segments = segments
                 projects[index].characters = chars
                 projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
                 projects[index].updatedAt = Date()
                 saveProjects()
+                let report = ScriptCheckEngine.check(script: reply, characterNames: chars.map { $0.name })
+                var lines: [String] = []
+                let count = report.hard.count + report.issues.count
+                lines.append(count == 0 ? "✓ 剧本检查通过：0 条问题（\(report.segments) 段 · \(report.dialogues) 句台词）" : "剧本检查发现 \(count) 条问题（\(report.segments) 段 · \(report.dialogues) 句台词）")
+                if !report.hard.isEmpty {
+                    lines.append("【硬规则问题 \(report.hard.count) 条】")
+                    lines.append(contentsOf: report.hard.map { "· \($0)" })
+                }
+                if !report.issues.isEmpty {
+                    lines.append("【GitHub 剧本问题 \(report.issues.count) 条】")
+                    lines.append(contentsOf: report.issues.map { "· \($0)" })
+                }
+                if !report.warnings.isEmpty {
+                    lines.append("【提醒 / 风险提示 \(report.warnings.count) 条】")
+                    lines.append(contentsOf: report.warnings.map { "· \($0)" })
+                }
+                autoScriptCheck = lines
                 scheduleAutoGitRuleLoop(projectId: targetID)
             }
             appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
-            showToast("第 \(ep) 集已生成")
+            showToast("自动剧本检查完成")
         } else {
             appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
         }

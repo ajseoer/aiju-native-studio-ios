@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var showFileImporter = false
 
     private var scriptAlertMessage: String {
-        let issues = scriptIssues ?? []
+        let issues = scriptIssues ?? store.autoScriptCheck ?? []
         return issues.isEmpty ? "剧本检查通过，未发现明显问题。" : issues.map { "· \($0)" }.joined(separator: "\n")
     }
 
@@ -309,11 +309,11 @@ struct ContentView: View {
             } message: {
                 Text("删除「\(store.currentProject?.name ?? "当前项目")」？文稿、角色、分镜和对话会一起删除，删除后无法恢复。")
             }
-            .alert("剧本检查", isPresented: Binding(
-                get: { scriptIssues != nil },
-                set: { if !$0 { scriptIssues = nil } }
+            .alert("自动剧本检查", isPresented: Binding(
+                get: { scriptIssues != nil || store.autoScriptCheck != nil },
+                set: { if !$0 { scriptIssues = nil; store.autoScriptCheck = nil } }
             )) {
-                Button("知道了", role: .cancel) { scriptIssues = nil }
+                Button("知道了", role: .cancel) { scriptIssues = nil; store.autoScriptCheck = nil }
             } message: {
                 Text(scriptAlertMessage)
             }
