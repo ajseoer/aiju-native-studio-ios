@@ -21,7 +21,7 @@ struct DirectorChoiceState {
     var episodeNo: Int = 1
 }
 
-/// 网页端导演控制台顶部的 5 步进度（定基调 → 核心设定选项 → 分集大纲选项 → 写第N集 → 交付）。
+/// 网页端导演控制台顶部的 5 步进度（定基调 → 核心设定 → 分集大纲 → 写第N集 → 交付）。
 struct DirectorTimelineStep: Identifiable {
     let id = UUID()
     let label: String

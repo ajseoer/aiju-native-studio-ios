@@ -1205,8 +1205,8 @@ final class StudioStore: ObservableObject {
         } else {
             directorTimeline = [
                 DirectorTimelineStep(label: "定基调", done: answersReady, running: directorStage == "questions"),
-                DirectorTimelineStep(label: "核心设定选项", done: directorBible != nil, running: directorStage == "bible" || directorStage == "bible_choice"),
-                DirectorTimelineStep(label: "分集大纲选项", done: !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, running: directorStage == "outline" || directorStage == "outline_choice"),
+                DirectorTimelineStep(label: "核心设定", done: directorBible != nil, running: directorStage == "bible" || directorStage == "bible_choice"),
+                DirectorTimelineStep(label: "分集大纲", done: !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, running: directorStage == "outline" || directorStage == "outline_choice"),
                 DirectorTimelineStep(label: "写第 \(directorEpisode) 集", done: !directorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, running: directorStage == "writing"),
                 DirectorTimelineStep(label: "交付", done: false, running: directorStage == "summary")
             ]
@@ -1594,7 +1594,7 @@ final class StudioStore: ObservableObject {
         lines.append("【用户想法】\n\(directorIdea)")
         lines.append("【已确认】\n\(answerText)")
         lines.append("【当前风格】\(directorStyle)")
-        lines.append("请生成 3 个差异明显的核心设定选项：主角身份、核心矛盾、反派压力、主场景和记忆点必须有实质差异；每个选项都要紧扣用户想法、当前风格和已确认方向。")
+        lines.append("请生成 3 个差异明显的核心设定：主角身份、核心矛盾、反派压力、主场景和记忆点必须有实质差异；每个选项都要紧扣用户想法、当前风格和已确认方向。")
         lines.append("每个选项最多 5 条项目守则，背景/反派各不超过100字；memory_point 必须是可拍的反转/打脸结果；人物表写清主角、反派和重要配角。")
         lines.append("只输出 JSON：{\"recommended\":0,\"reason\":\"推荐理由（不超过80字）\",\"options\":[{\"title\":\"\",\"market\":\"\",\"audience\":\"\",\"genre\":\"\",\"protagonist\":\"\",\"background\":\"\",\"antagonist\":\"\",\"memory_point\":\"\",\"tone\":\"\",\"rules\":[\"...\"],\"characters\":[{\"name\":\"\",\"role\":\"\",\"gender_age\":\"\",\"identity\":\"\",\"appearance\":\"\",\"outfit\":\"\",\"voice\":\"\",\"relationship\":\"\"}],\"episode_title\":\"\"}]}")
         lines.append("单集时长：\(directorTotal) 秒")
@@ -1610,7 +1610,7 @@ final class StudioStore: ObservableObject {
         lines.append("【核心设定】\n\(formatDirectorBible())")
         lines.append("【用户想法】\n\(directorIdea)")
         lines.append("【当前风格】\(directorStyle)")
-        lines.append("请生成 3 个差异明显的分集大纲选项：核心事件、反派策略、反转/爽点、结尾钩子和人物关系走向必须明显不同。")
+        lines.append("请生成 3 个差异明显的分集大纲：核心事件、反派策略、反转/爽点、结尾钩子和人物关系走向必须明显不同。")
         lines.append("每个选项的 outline 字段从第1集写到第6集，每集一行，格式：第N集：核心事件（谁要什么+谁阻拦+本集压/放/压放功能）｜压迫升级：...｜反转/爽点：...｜结尾钩子（注明钩子类型+切断画面）：...；单份大纲控制在700字内。")
         lines.append("只输出 JSON：{\"recommended\":0,\"reason\":\"推荐理由（不超过80字）\",\"options\":[{\"title\":\"大纲方向名\",\"outline\":\"完整分集大纲文本，每集一行\"}]}")
         if !refreshInfo.isEmpty {
@@ -1651,12 +1651,12 @@ final class StudioStore: ObservableObject {
         }.joined(separator: "；") ?? "") : ""
         directorStage = "bible"
         refreshDirectorTimeline()
-        directorProgress = "正在生成 3 个核心设定选项…"
+        directorProgress = "正在生成 3 个核心设定…"
         let reply = try await directorAssistantRequest(buildBibleInstruction(refreshInfo: String(refreshInfo.prefix(500))))
-        guard let parsed = parseBibleOptions(reply) else { throw VoiceApiError("导演没有返回可用的核心设定选项") }
-        directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定选项（3 选 1）", question: "请选择一个核心设定方向，选定后继续生成分集大纲选项。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        guard let parsed = parseBibleOptions(reply) else { throw VoiceApiError("导演没有返回可用的核心设定") }
+        directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定（3 选 1）", question: "请选择一个核心设定方向，选定后继续生成分集大纲。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
         directorStage = "bible_choice"
-        pendingTaskSuccessTitle = refresh ? "已换一批核心设定选项" : "已生成 \(parsed.options.count) 个核心设定选项"
+        pendingTaskSuccessTitle = refresh ? "已换一批核心设定" : "已生成 \(parsed.options.count) 个核心设定"
         refreshDirectorTimeline()
     }
 
@@ -1664,12 +1664,12 @@ final class StudioStore: ObservableObject {
         let refreshInfo = refresh ? (directorChoice?.options.map { "\($0.title)：\(String($0.outline.prefix(80)))" }.joined(separator: "；") ?? "") : ""
         directorStage = "outline"
         refreshDirectorTimeline()
-        directorProgress = "正在生成 3 个分集大纲选项…"
+        directorProgress = "正在生成 3 个分集大纲…"
         let reply = try await directorAssistantRequest(buildOutlineInstruction(refreshInfo: String(refreshInfo.prefix(600))))
-        guard let parsed = parseOutlineOptions(reply) else { throw VoiceApiError("导演没有返回可用的分集大纲选项") }
-        directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲选项（3 选 1）", question: "请选择一个分集大纲方向，选定后继续写第 1 集。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        guard let parsed = parseOutlineOptions(reply) else { throw VoiceApiError("导演没有返回可用的分集大纲") }
+        directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲（3 选 1）", question: "请选择一个分集大纲方向，选定后继续写第 1 集。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
         directorStage = "outline_choice"
-        pendingTaskSuccessTitle = refresh ? "已换一批分集大纲选项" : "已生成 \(parsed.options.count) 个分集大纲选项"
+        pendingTaskSuccessTitle = refresh ? "已换一批分集大纲" : "已生成 \(parsed.options.count) 个分集大纲"
         refreshDirectorTimeline()
     }
 
@@ -1876,7 +1876,7 @@ final class StudioStore: ObservableObject {
             agentMessages.append(AgentMessage(role: "assistant", content: "已选择核心设定方向「\(opt.title)」" + (protagonist.isEmpty ? "" : "：\(protagonist)")))
             directorStage = "bible"
             refreshDirectorTimeline()
-            runDirectorAgentTurn("核心设定和项目守则已生成，继续", progress: "正在拟分集大纲选项…")
+            runDirectorAgentTurn("核心设定和项目守则已生成，继续", progress: "正在拟分集大纲…")
         case "outline":
             directorChoice = nil
             directorOutline = opt.outline.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1944,11 +1944,11 @@ final class StudioStore: ObservableObject {
                 self.refreshDirectorTimeline()
             }
         case "bible":
-            launchDirectorTask(progress: "正在换一批核心设定选项…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
+            launchDirectorTask(progress: "正在换一批核心设定…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
                 try await self?.requestBibleOptions(refresh: true)
             }
         case "outline":
-            launchDirectorTask(progress: "正在换一批分集大纲选项…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
+            launchDirectorTask(progress: "正在换一批分集大纲…", retry: { [weak self] in self?.refreshDirectorChoice() }) { [weak self] in
                 try await self?.requestOutlineOptions(refresh: true)
             }
         default:
