@@ -17,25 +17,57 @@ enum ScriptAnalyzer {
     static func parseSegments(_ raw: String) -> [ScriptSegment] {
         let text = cleanRaw(raw)
         guard !text.isEmpty else { return [] }
-        let pattern = "【第\\s*(\\d+)\\s*段[^】]*】"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return fallbackParagraphs(text)
-        }
         let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        if !matches.isEmpty {
-            var result: [ScriptSegment] = []
-            for (index, match) in matches.enumerated() {
-                let contentStart = match.range.location + match.range.length
-                let contentEnd = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
-                guard contentEnd > contentStart else { continue }
-                let content = ns.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if content.isEmpty { continue }
-                let start = index * 45
-                result.append(ScriptSegment(startSec: start, endSec: start + 45, content: content))
+        let fullRange = NSRange(location: 0, length: ns.length)
+        // 1) 【第N段…】段头（支持段头内显式时间范围）
+        if let bracketRegex = try? NSRegularExpression(pattern: "【第\\s*(\\d+)\\s*段[^】]*】") {
+            let matches = bracketRegex.matches(in: text, range: fullRange)
+            if !matches.isEmpty {
+                var result: [ScriptSegment] = []
+                let rangeRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*[-–—~至]\\s*(\\d+)\\s*秒")
+                for (index, match) in matches.enumerated() {
+                    let contentStart = match.range.location + match.range.length
+                    let contentEnd = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
+                    guard contentEnd > contentStart else { continue }
+                    let content = ns.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if content.isEmpty { continue }
+                    var start = index * 45
+                    var end = start + 45
+                    let headerStr = ns.substring(with: match.range)
+                    let header = headerStr as NSString
+                    if let rangeRegex = rangeRegex,
+                       let rm = rangeRegex.firstMatch(in: headerStr, range: NSRange(location: 0, length: header.length)),
+                       rm.numberOfRanges > 2,
+                       let s = Int(header.substring(with: rm.range(at: 1))),
+                       let e = Int(header.substring(with: rm.range(at: 2))) {
+                        start = s
+                        end = e > s ? e : s + 45
+                    }
+                    result.append(ScriptSegment(startSec: start, endSec: end, content: content))
+                }
+                if !result.isEmpty { return result }
             }
-            if !result.isEmpty { return result }
+        }
+        // 2) 兼容「第N段（0–45秒）」带时间范围格式
+        if let altRegex = try? NSRegularExpression(pattern: "第\\s*(\\d+)\\s*段\\s*[（(]\\s*(\\d+)\\s*[-–—~至]\\s*(\\d+)\\s*秒\\s*[）)]") {
+            let matches = altRegex.matches(in: text, range: fullRange)
+            if !matches.isEmpty {
+                var result: [ScriptSegment] = []
+                for (index, match) in matches.enumerated() {
+                    let contentStart = match.range.location + match.range.length
+                    let contentEnd = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
+                    guard contentEnd > contentStart else { continue }
+                    let content = ns.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if content.isEmpty { continue }
+                    let start = Int(ns.substring(with: match.range(at: 2))) ?? (index * 45)
+                    let rawEnd = Int(ns.substring(with: match.range(at: 3))) ?? (start + 45)
+                    let end = rawEnd > start ? rawEnd : start + 45
+                    result.append(ScriptSegment(startSec: start, endSec: end, content: content))
+                }
+                if !result.isEmpty { return result }
+            }
         }
         return fallbackParagraphs(text)
     }
@@ -90,57 +122,67 @@ enum ScriptAnalyzer {
     static func buildStoryboard(_ raw: String) -> [StoryboardShot] {
         let segments = parseSegments(raw)
         guard !segments.isEmpty else { return [] }
+        let anchorRegex = try? NSRegularExpression(pattern: "【本段空间与道具】([^\\n]+)")
         var shots: [StoryboardShot] = []
         for segment in segments {
-            let sentences = splitSentences(segment.content)
-            let usable = sentences.isEmpty ? [segment.content] : sentences
-            let shotCount = min(3, max(1, usable.count))
-            for index in 0..<shotCount {
-                let start = index * usable.count / shotCount
-                let end = (index + 1) * usable.count / shotCount
-                let safeEnd = end <= start ? min(usable.count, start + 1) : end
-                let text = usable[start..<safeEnd].joined(separator: " ")
-                let base = 45 / shotCount
-                let remainder = 45 % shotCount
+            let content = segment.content
+            let ns = content as NSString
+            let fullRange = NSRange(location: 0, length: ns.length)
+            var anchor = ""
+            if let anchorRegex = anchorRegex,
+               let m = anchorRegex.firstMatch(in: content, range: fullRange),
+               m.numberOfRanges > 1 {
+                let rawAnchor = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let first = rawAnchor.components(separatedBy: CharacterSet(charactersIn: "。；;")).first ?? rawAnchor
+                anchor = String(first.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            }
+            var body = content
+            if let anchorRegex = anchorRegex {
+                body = anchorRegex.stringByReplacingMatches(in: content, range: fullRange, withTemplate: "")
+            }
+            body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.isEmpty { body = content.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let shotCount = 10
+            let pieces = splitForShots(body, count: shotCount)
+            let base = 45 / shotCount
+            let remainder = 45 % shotCount
+            for (index, text) in pieces.enumerated() {
                 let duration = base + (index < remainder ? 1 : 0)
-                let scene = firstSceneName(text)
-                shots.append(StoryboardShot(durationSec: duration, sceneDescription: scene, visualDescription: String(text.prefix(180))))
+                var scene = anchor
+                if scene.isEmpty {
+                    let head = text.components(separatedBy: "。").first ?? text
+                    let short = head.components(separatedBy: "，").first ?? head
+                    let trimmed = short.trimmingCharacters(in: .whitespacesAndNewlines)
+                    scene = trimmed.isEmpty ? "场景" : String(trimmed.prefix(24))
+                }
+                shots.append(StoryboardShot(
+                    durationSec: duration,
+                    sceneDescription: scene,
+                    visualDescription: String(text.prefix(180))
+                ))
             }
         }
         return shots
     }
 
-    private static func splitSentences(_ text: String) -> [String] {
-        let pattern = "(?<=[。！？!?])|\\n+"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return [text]
+    private static func splitForShots(_ content: String, count: Int) -> [String] {
+        guard count > 0 else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: "<d>[\\s\\S]*?</d>|[\\s\\S]") else {
+            return Array(repeating: String(content.prefix(24)), count: count)
         }
-        let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let ns = content as NSString
+        let tokens = regex.matches(in: content, range: NSRange(location: 0, length: ns.length))
+            .map { ns.substring(with: $0.range) }
+        if tokens.isEmpty { return Array(repeating: String(content.prefix(24)), count: count) }
         var out: [String] = []
-        var cursor = 0
-        for match in matches {
-            let len = match.range.location - cursor
-            if len > 0 {
-                let piece = ns.substring(with: NSRange(location: cursor, length: len))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !piece.isEmpty { out.append(piece) }
-            }
-            cursor = match.range.location + match.range.length
-        }
-        if cursor < ns.length {
-            let piece = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !piece.isEmpty { out.append(piece) }
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let start = min(max((i * tokens.count) / count, 0), tokens.count - 1)
+            let end = min(max(((i + 1) * tokens.count) / count, start + 1), tokens.count)
+            let joined = tokens[start..<end].joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append(joined.isEmpty ? String(content.prefix(24)) : joined)
         }
         return out
-    }
-
-    private static func firstSceneName(_ text: String) -> String {
-        let head = text.components(separatedBy: "。").first ?? text
-        let short = head.components(separatedBy: "，").first ?? head
-        let trimmed = short.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "场景" : String(trimmed.prefix(24))
     }
 
     static func buildMockScript(prompt: String, style: String, totalSeconds: Int) -> String {

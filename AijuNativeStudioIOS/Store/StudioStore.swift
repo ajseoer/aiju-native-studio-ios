@@ -15,7 +15,10 @@ final class StudioStore: ObservableObject {
     @Published var updateLabel: String = ""
     @Published var agentRules: [[String: Any]] = []
     @Published var storyboardRules: [[String: Any]] = []
+    @Published var styleRuleLibrary: StyleRuleLibrary = .empty
     private var rulesRefreshed = false
+    private var autoGitRunning = Set<String>()
+    private var autoGitPending = Set<String>()
     @Published var agentMessages: [AgentMessage] = []
     @Published var isStreaming: Bool = false
     @Published var toast: String?
@@ -33,6 +36,9 @@ final class StudioStore: ObservableObject {
     private let defaults = UserDefaults.standard
     private let selectedKey = "aiju_ios_selected_project"
     private let cloudVideoPrefix = "aiju_ios_cloud_video_"
+    private let agentRulesCacheKey = "aiju_ios_git_agent_rules_v1"
+    private let storyboardRulesCacheKey = "aiju_ios_git_storyboard_rules_v1"
+    private let styleLibraryCacheKey = "aiju_ios_style_library_v1"
 
     static let sampleVideoURL = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 
@@ -40,6 +46,7 @@ final class StudioStore: ObservableObject {
         isLoggedIn = voiceApi.hasToken
         isAdmin = voiceApi.isAdmin
         isMember = defaults.bool(forKey: "aiju_ios_member")
+        loadRuleCaches()
         cloudRestoring = true
         loadProjects()
         cloudRestoring = false
@@ -497,18 +504,73 @@ final class StudioStore: ObservableObject {
         showToast("已保存到本地")
     }
 
+    private func saveRuleCache(_ rules: [[String: Any]], forKey key: String) {
+        if let data = try? JSONSerialization.data(withJSONObject: rules) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private func loadRuleCaches() {
+        if let data = defaults.data(forKey: agentRulesCacheKey),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            agentRules = arr
+        }
+        if let data = defaults.data(forKey: storyboardRulesCacheKey),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            storyboardRules = arr
+        }
+        if let data = defaults.data(forKey: styleLibraryCacheKey),
+           let lib = try? JSONDecoder().decode(StyleRuleLibrary.self, from: data) {
+            styleRuleLibrary = lib
+        } else if let raw = defaults.string(forKey: "aiju_ios_prompt_rule_/api/style/rule-library"),
+                  let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            // 兼容旧版仅保存原始 JSON 字符串的缓存。
+            let parsed = StyleRuleLibrary.parse(obj)
+            if !parsed.styles.isEmpty || !parsed.globals.isEmpty {
+                styleRuleLibrary = parsed
+                if let encoded = try? JSONEncoder().encode(parsed) {
+                    defaults.set(encoded, forKey: styleLibraryCacheKey)
+                }
+            }
+        }
+        rulesRefreshed = !agentRules.isEmpty || !storyboardRules.isEmpty || !styleRuleLibrary.styles.isEmpty
+    }
+
     func refreshRuleLibraries() async {
         guard isLoggedIn else { return }
         do {
             let r = try await voiceApi.fetchRuleLibrary(path: "/api/aiju/agent-rules")
-            agentRules = (r["rules"] as? [[String: Any]]) ?? []
+            if (r["success"] as? Bool) != false, let rules = r["rules"] as? [[String: Any]] {
+                agentRules = rules
+                saveRuleCache(rules, forKey: agentRulesCacheKey)
+            }
         } catch {}
         do {
             let r = try await voiceApi.fetchRuleLibrary(path: "/api/aiju/storyboard-rules")
-            storyboardRules = (r["rules"] as? [[String: Any]]) ?? []
+            if (r["success"] as? Bool) != false, let rules = r["rules"] as? [[String: Any]] {
+                storyboardRules = rules
+                saveRuleCache(rules, forKey: storyboardRulesCacheKey)
+            }
         } catch {}
-        // 同步网页端提示词规则库缓存
-        for path in ["/api/style/rule-library", "/api/character/rule-library", "/api/product/rule-library", "/api/i2v/rule-library"] {
+        // 风格规则库：解析为本地可读对象并持久化，断网时使用上次解析缓存。
+        if let r = try? await voiceApi.fetchRuleLibrary(path: "/api/style/rule-library"),
+           (r["success"] as? Bool) != false,
+           let lib = r["library"] as? [String: Any] {
+            let parsed = StyleRuleLibrary.parse(lib)
+            if !parsed.styles.isEmpty || !parsed.globals.isEmpty {
+                styleRuleLibrary = parsed
+                if let encoded = try? JSONEncoder().encode(parsed) {
+                    defaults.set(encoded, forKey: styleLibraryCacheKey)
+                }
+                if let data = try? JSONSerialization.data(withJSONObject: lib),
+                   let text = String(data: data, encoding: .utf8) {
+                    defaults.set(text, forKey: "aiju_ios_prompt_rule_/api/style/rule-library")
+                }
+            }
+        }
+        // 其余提示词规则库保留原始 JSON 缓存（与安卓 PromptRuleStore 同步范围一致）。
+        for path in ["/api/character/rule-library", "/api/product/rule-library", "/api/i2v/rule-library"] {
             if let r = try? await voiceApi.fetchRuleLibrary(path: path),
                let lib = r["library"] as? [String: Any],
                let data = try? JSONSerialization.data(withJSONObject: lib),
@@ -519,44 +581,13 @@ final class StudioStore: ObservableObject {
         rulesRefreshed = true
     }
 
-    private func localScriptReport(_ script: String) -> [String] {
-        var issues: [String] = []
-        let markRe = try! NSRegularExpression(pattern: "【第\\s*(\\d+)\\s*段[^】]*】")
-        let ns = script as NSString
-        let marks = markRe.matches(in: script, range: NSRange(location: 0, length: ns.length))
-        if marks.isEmpty { issues.append("没有检测到【第N段｜45秒】段头") }
-        let dialogueRe = try! NSRegularExpression(pattern: "([\\u4e00-\\u9fa5A-Za-z0-9·]{1,10})(?:[（(][^）)\\n]{0,20}[）)])?\\s*[：:]\\s*<d>([^<]*)</d>")
-        let sceneRe = try! NSRegularExpression(pattern: "【本段空间与道具】([^\\n]+)")
-        let transRe = try! NSRegularExpression(pattern: "走进|走出|进入|来到|回到|赶到|冲进|跑出|推门|穿过|走到|走向|转身|离开|坐下|站起")
-        for (i, m) in marks.enumerated() {
-            let start = m.range.location + m.range.length
-            let end = i + 1 < marks.count ? marks[i + 1].range.location : ns.length
-            let seg = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
-            let no = i + 1
-            let dl = dialogueRe.matches(in: seg, range: NSRange(location: 0, length: (seg as NSString).length)).map { match -> (String, String) in
-                let sn = seg as NSString
-                return (sn.substring(with: match.range(at: 1)), sn.substring(with: match.range(at: 2)))
-            }
-            let speakers = Array(Set(dl.map { $0.0 }))
-            if dl.count > 0 && (dl.count < 4 || dl.count > 8) { issues.append("第\(no)段台词 \(dl.count) 句（要求 4–8 句）") }
-            if speakers.count > 1 { issues.append("第\(no)段出现多个说话人：\(speakers.joined(separator: "、"))") }
-            let cjk = dl.reduce(0) { $0 + $1.1.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FA5 }.count }
-            if !dl.isEmpty && (cjk < 70 || cjk > 130) { issues.append("第\(no)段台词 \(cjk) 字（要求 70–130 字）") }
-            if dl.contains(where: { $0.1.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FA5 }.count > 22 }) { issues.append("第\(no)段存在单句超过 22 字") }
-            let segNS = seg as NSString
-            if sceneRe.firstMatch(in: seg, range: NSRange(location: 0, length: segNS.length)) == nil {
-                issues.append("第\(no)段缺少【本段空间与道具】空间锚点")
-            }
-            let action = seg.replacingOccurrences(of: "<d>[\\s\\S]*?</d>", with: "", options: .regularExpression)
-            if transitionNeeded(seg) && transRe.firstMatch(in: action, range: NSRange(location: 0, length: (action as NSString).length)) == nil {
-                issues.append("第\(no)段场景切换缺少人物走位/可见过渡动作")
-            }
-        }
-        return Array(NSOrderedSet(array: issues)) as? [String] ?? issues
+    /// 本地读取解析后的风格规则（等价安卓 PromptLibrary.styleRules/styleEntry）。
+    func localStyleRules(for style: String, limit: Int = 20) -> [String] {
+        styleRuleLibrary.rules(for: style, limit: limit)
     }
 
-    private func transitionNeeded(_ seg: String) -> Bool {
-        seg.contains("场景") && (seg.contains("切到") || seg.contains("来到") || seg.contains("转到"))
+    func localStyleEntry(for style: String) -> StyleRuleEntry? {
+        styleRuleLibrary.entry(for: style)
     }
 
     private func applyProposedRules(_ proposal: [String: Any], storyboard: Bool) async -> String {
@@ -599,17 +630,44 @@ final class StudioStore: ObservableObject {
         }
     }
 
+    private func uniqueIssues(_ issues: [String]) -> [String] {
+        var seen = Set<String>()
+        return issues.filter { seen.insert($0).inserted }
+    }
+
+    private func syncGithubRulesForIssues(issues: [String], projectId: String, storyboard: Bool) async -> String {
+        let list = Array(uniqueIssues(issues).prefix(12))
+        do {
+            let proposal = try await voiceApi.proposeRules(issues: list, projectId: projectId)
+            return await applyProposedRules(proposal, storyboard: storyboard)
+        } catch {
+            return "GitHub 规则检索失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+        }
+    }
+
     func checkScriptWithRules() async -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
         let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["当前项目还没有剧本内容"] }
-        let issues = localScriptReport(script)
+        let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
+        let issues = report.all
         var lines: [String] = []
-        if issues.isEmpty {
-            lines.append("✓ 剧本检查通过：0 条问题")
-        } else {
-            lines.append("剧本检查发现 \(issues.count) 条问题")
-            lines.append(contentsOf: issues.map { "· \($0)" })
+        let count = report.hard.count + report.issues.count
+        lines.append(
+            (count == 0 ? "✓ 剧本检查通过：0 条问题" : "剧本检查发现 \(count) 条问题")
+                + "（\(report.segments) 段 · \(report.dialogues) 句台词）"
+        )
+        if !report.hard.isEmpty {
+            lines.append("【硬规则问题 \(report.hard.count) 条】")
+            lines.append(contentsOf: report.hard.map { "· \($0)" })
+        }
+        if !report.issues.isEmpty {
+            lines.append("【GitHub 剧本问题 \(report.issues.count) 条】")
+            lines.append(contentsOf: report.issues.map { "· \($0)" })
+        }
+        if !report.warnings.isEmpty {
+            lines.append("【提醒 / 风险提示 \(report.warnings.count) 条】")
+            lines.append(contentsOf: report.warnings.map { "· \($0)" })
         }
         if isLoggedIn {
             await refreshRuleLibraries()
@@ -618,12 +676,7 @@ final class StudioStore: ObservableObject {
             if issues.isEmpty {
                 lines.append("已同步网页端 GitHub 剧本规则 \(agentRules.count) 条")
             } else {
-                do {
-                    let proposal = try await voiceApi.proposeRules(issues: issues, projectId: current.id)
-                    lines.append(await applyProposedRules(proposal, storyboard: false))
-                } catch {
-                    lines.append("GitHub 规则检索失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
-                }
+                lines.append(await syncGithubRulesForIssues(issues: issues, projectId: current.id, storyboard: false))
             }
         } else {
             lines.append("未登录：使用 App 内置 GitHub 规则检查")
@@ -634,21 +687,13 @@ final class StudioStore: ObservableObject {
     func checkStoryboardWithRules() async -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
         if current.shots.isEmpty { return ["当前还没有分镜，请先点击「从剧本生成分镜」"] }
-        var issues: [String] = []
-        for (i, shot) in current.shots.enumerated() {
-            let no = i + 1
-            if shot.durationSec < 2 || shot.durationSec > 5 {
-                issues.append("镜头 \(no) 时长 \(shot.durationSec) 秒，超出 GitHub 规则 2–5 秒/镜")
-            }
-            if shot.sceneDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append("镜头 \(no) 缺少场景描述") }
-            if shot.visualDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append("镜头 \(no) 缺少画面/动作描述") }
-        }
+        let issues = StoryboardCheckEngine.check(current.shots)
         var lines: [String] = []
-        if issues.isEmpty { lines.append("✓ 分镜检查通过：0 条问题") }
-        else {
-            lines.append("分镜检查发现 \(issues.count) 条问题")
-            lines.append(contentsOf: issues.map { "· \($0)" })
-        }
+        lines.append(
+            (issues.isEmpty ? "✓ 分镜检查通过：0 条问题" : "分镜检查发现 \(issues.count) 条问题")
+                + "（\(current.shots.count) 镜）"
+        )
+        lines.append(contentsOf: issues.map { "· \($0)" })
         if isLoggedIn {
             await refreshRuleLibraries()
             lines.append("")
@@ -656,12 +701,7 @@ final class StudioStore: ObservableObject {
             if issues.isEmpty {
                 lines.append("已同步网页端 GitHub 分镜规则 \(storyboardRules.count) 条")
             } else {
-                do {
-                    let proposal = try await voiceApi.proposeRules(issues: issues, projectId: current.id)
-                    lines.append(await applyProposedRules(proposal, storyboard: true))
-                } catch {
-                    lines.append("GitHub 规则检索失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
-                }
+                lines.append(await syncGithubRulesForIssues(issues: issues, projectId: current.id, storyboard: true))
             }
         }
         return lines
@@ -670,7 +710,46 @@ final class StudioStore: ObservableObject {
     func checkScript() -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
         if current.segments.isEmpty { return ["当前项目还没有剧本内容"] }
-        return localScriptReport(current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n"))
+        let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        return ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name }).all
+    }
+
+    /// 对齐安卓 autoGitRuleLoop：导入/新建/Agent 生成/重新分镜后自动本地检查 → 规则检索 → 回写服务端。
+    func scheduleAutoGitRuleLoop(projectId: String) {
+        guard isLoggedIn, voiceApi.hasToken else { return }
+        if autoGitRunning.contains(projectId) {
+            autoGitPending.insert(projectId)
+            return
+        }
+        autoGitRunning.insert(projectId)
+        Task { @MainActor in
+            await self.runAutoGitRuleLoop(projectId: projectId)
+            self.autoGitRunning.remove(projectId)
+            if self.autoGitPending.remove(projectId) != nil {
+                self.scheduleAutoGitRuleLoop(projectId: projectId)
+            }
+        }
+    }
+
+    private func runAutoGitRuleLoop(projectId: String) async {
+        guard isLoggedIn, voiceApi.hasToken else { return }
+        await refreshRuleLibraries()
+        guard let current = projects.first(where: { $0.id == projectId }) else { return }
+        let script = current.segments.sorted(by: { $0.startSec < $1.startSec })
+            .map { $0.content }.joined(separator: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !script.isEmpty {
+            let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
+            if !report.all.isEmpty {
+                _ = await syncGithubRulesForIssues(issues: report.all, projectId: projectId, storyboard: false)
+            }
+        }
+        if !current.shots.isEmpty {
+            let issues = StoryboardCheckEngine.check(current.shots)
+            if !issues.isEmpty {
+                _ = await syncGithubRulesForIssues(issues: issues, projectId: projectId, storyboard: true)
+            }
+        }
     }
 
     func createProjectWithScript(name: String, script: String) {
@@ -694,6 +773,7 @@ final class StudioStore: ObservableObject {
         projects[index].updatedAt = Date()
         saveProjects()
         showToast("已创建项目：\(cleanName)")
+        scheduleAutoGitRuleLoop(projectId: id)
     }
 
     func updateSegment(_ segment: ScriptSegment) {
@@ -814,6 +894,7 @@ final class StudioStore: ObservableObject {
         }
         agentMessages.append(AgentMessage(role: "assistant", content: "已根据当前剧本拆出 \(shots.count) 条分镜，可在「分镜」页查看和编辑。"))
         showToast("分镜已更新（\(shots.count) 条）")
+        scheduleAutoGitRuleLoop(projectId: current.id)
     }
 
     func importTxt(fileName: String, text: String) {
@@ -840,6 +921,7 @@ final class StudioStore: ObservableObject {
         videoURL = nil
         videoStatus = ""
         showToast("已导入 TXT 并生成项目：\(cleanName)")
+        scheduleAutoGitRuleLoop(projectId: id)
     }
 
     private func ensureAgentGreeting() {
@@ -932,6 +1014,7 @@ final class StudioStore: ObservableObject {
                         self.projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
                         self.projects[index].updatedAt = Date()
                         self.saveProjects()
+                        self.scheduleAutoGitRuleLoop(projectId: targetID)
                     }
                 }
                 self.showToast("Agent 已回复")
