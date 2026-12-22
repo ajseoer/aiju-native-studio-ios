@@ -287,8 +287,13 @@ final class StudioStore: ObservableObject {
                 var shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
                     StoryboardShot(durationSec: rfInt(sh, "durationSec", "duration_sec"), sceneDescription: rfStr(sh, "sceneDescription"), visualDescription: rfStr(sh, "visualDescription"))
                 }
-                // 以网页端 Agent 产出的剧本为准：网页项目没有 app_* 字段时，用 document / _director 剧本生成原生可编辑内容。
-                if segs.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // 以网页端 Agent 产出的剧本为准：网页 _director 里有剧本/分集时，优先用网页剧本重建 APP 文稿、角色和分镜；
+                // 网页项目没有 app_* 字段时，也能用 document / _director 剧本生成原生可编辑内容。
+                let hasDirectorScript = dr != nil && (
+                    ((dr?["episodes"] as? [[String: Any]])?.isEmpty == false) || !rfStr(dr, "script").isEmpty || !rfStr(dr, "outline").isEmpty
+                )
+                let preferWebScript = !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (hasDirectorScript || ((o["scriptEpisodes"] as? [[String: Any]])?.isEmpty == false))
+                if preferWebScript {
                     let parsed = ScriptAnalyzer.parseSegments(webScript)
                     if !parsed.isEmpty {
                         segs = parsed
@@ -297,12 +302,25 @@ final class StudioStore: ObservableObject {
                         let webTotal = rawTotal > 0 ? max(45, min(270, rawTotal)) : 135
                         segs = [ScriptSegment(startSec: 0, endSec: webTotal, content: webScript)]
                     }
-                }
-                if chars.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     chars = ScriptAnalyzer.extractCharacters(webScript)
-                }
-                if shots.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     shots = ScriptAnalyzer.buildStoryboard(webScript)
+                } else {
+                    if segs.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let parsed = ScriptAnalyzer.parseSegments(webScript)
+                        if !parsed.isEmpty {
+                            segs = parsed
+                        } else {
+                            let rawTotal = rfInt(o, "total", "total_seconds")
+                            let webTotal = rawTotal > 0 ? max(45, min(270, rawTotal)) : 135
+                            segs = [ScriptSegment(startSec: 0, endSec: webTotal, content: webScript)]
+                        }
+                    }
+                    if chars.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        chars = ScriptAnalyzer.extractCharacters(webScript)
+                    }
+                    if shots.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        shots = ScriptAnalyzer.buildStoryboard(webScript)
+                    }
                 }
                 let video = rfStr(o, "app_video")
                 if !video.isEmpty { defaults.set(video, forKey: cloudVideoPrefix + id) }
