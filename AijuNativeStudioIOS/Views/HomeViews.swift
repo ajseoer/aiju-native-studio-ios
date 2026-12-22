@@ -1186,6 +1186,159 @@ struct HomeSyncStatusPillView: View {
     }
 }
 
+struct HomeFeatureTileView: View {
+    let label: String
+    let action: () -> Void
+
+    private var badge: String {
+        switch label {
+        case "AI翻唱工坊": return "唱"
+        case "AI直播工坊": return "播"
+        case "AI视频工坊": return "影"
+        case "项目管理": return "项"
+        case "API模型配置": return "模"
+        default: return "创"
+        }
+    }
+
+    private var subtitle: String {
+        switch label {
+        case "AI翻唱工坊": return "AI 翻唱"
+        case "AI直播工坊": return "数字人直播"
+        case "AI视频工坊": return "视频生成"
+        case "项目管理": return "云端同步"
+        case "API模型配置": return "模型配置"
+        default: return "创作工具"
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(badge)
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundColor(Color(hex: "D2521C"))
+                    .frame(width: 30, height: 30)
+                    .background(Color(hex: "FFEAD9"))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(.system(size: 10.5, weight: .heavy))
+                        .foregroundColor(Color(hex: "2D1F15"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                    Text(subtitle)
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundColor(Color(hex: "9A8370"))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(width: 108, height: 58, alignment: .leading)
+            .background(Color(hex: "FFF8F1"))
+            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(Color(hex: "F0DFCF"), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct HomeStatTileView: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text(value)
+                .font(.system(size: 13.5, weight: .heavy))
+                .foregroundColor(Color(hex: "3A2416"))
+                .lineLimit(1)
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundColor(Color(hex: "9A8370"))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color(hex: "FFF9F3"))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "F0E1D2"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct HomeEmptyStateView: View {
+    let loggedIn: Bool
+    let onNewProject: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(hex: "FFE1C8"), Color(hex: "FFF1E5")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Text("＋")
+                    .font(.system(size: 28, weight: .heavy))
+                    .foregroundColor(Color(hex: "D2521C"))
+            }
+            .frame(width: 62, height: 62)
+
+            Text("开始你的第一部 AI 短剧")
+                .font(.system(size: 17, weight: .heavy))
+                .foregroundColor(Color(hex: "2A1B12"))
+                .padding(.top, 14)
+            Text("新建项目后，导演 Agent 会陪你完成核心设定、分集大纲和第 1 集剧本，角色与分镜自动生成。")
+                .font(.system(size: 11.5))
+                .foregroundColor(Color(hex: "7D6A5B"))
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .padding(.top, 6)
+                .padding(.horizontal, 8)
+
+            Button(action: onNewProject) {
+                Text("＋ 新建短剧项目")
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 12)
+                    .background(
+                        LinearGradient(
+                            colors: loggedIn
+                                ? [Color(hex: "F26A2A"), Color(hex: "D64A12")]
+                                : [Color(hex: "D9C8B8"), Color(hex: "CBB8A6")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!loggedIn)
+            .padding(.top, 18)
+
+            if !loggedIn {
+                Text("登录后即可创建项目并云端同步")
+                    .font(.system(size: 10))
+                    .foregroundColor(Color(hex: "9A8370"))
+                    .padding(.top, 8)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 30)
+        .frame(maxWidth: .infinity)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color(hex: "E9DACB"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color(hex: "3D2716").opacity(0.06), radius: 6, y: 2)
+    }
+}
+
 struct CreationStudioCardView: View {
     @EnvironmentObject var store: StudioStore
     @State private var rightTab = 0

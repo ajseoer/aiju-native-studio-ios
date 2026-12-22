@@ -47,7 +47,12 @@ struct ContentView: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 960
             ZStack {
-                AijuTheme.bg.ignoresSafeArea()
+                LinearGradient(
+                    colors: [Color(hex: "FFFAF3"), Color(hex: "F2EAE0")],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
                 VStack(spacing: 0) {
                     if let feature = activeFeature {
                         brandHeader
@@ -117,21 +122,10 @@ struct ContentView: View {
                                     )
 
                                     if store.currentProject == nil {
-                                        VStack(spacing: 8) {
-                                            Text("暂无项目")
-                                                .font(.system(size: 17, weight: .heavy))
-                                                .foregroundColor(AijuTheme.text)
-                                            Text("新建任务并保存后，剧本、分镜和成片会显示在这里。")
-                                                .font(.system(size: 11))
-                                                .foregroundColor(AijuTheme.textSecondary)
-                                                .multilineTextAlignment(.center)
-                                            Button("＋ 新建项目") { showNewProject = true }
-                                                .buttonStyle(AijuPrimaryButtonStyle())
-                                                .disabled(!store.isLoggedIn)
-                                                .opacity(store.isLoggedIn ? 1 : 0.45)
-                                        }
+                                        HomeEmptyStateView(loggedIn: store.isLoggedIn, onNewProject: { showNewProject = true })
+                                        .frame(maxWidth: 520)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 60)
+                                        .padding(.vertical, 12)
                                     } else if selectedTab == 0 {
                                         HStack(alignment: .top, spacing: 14) {
                                             ConversationCardView(
@@ -185,21 +179,10 @@ struct ContentView: View {
                                     )
 
                                     if store.currentProject == nil {
-                                        VStack(spacing: 8) {
-                                            Text("暂无项目")
-                                                .font(.system(size: 17, weight: .heavy))
-                                                .foregroundColor(AijuTheme.text)
-                                            Text("新建任务并保存后，剧本、分镜和成片会显示在这里。")
-                                                .font(.system(size: 11))
-                                                .foregroundColor(AijuTheme.textSecondary)
-                                                .multilineTextAlignment(.center)
-                                            Button("＋ 新建项目") { showNewProject = true }
-                                                .buttonStyle(AijuPrimaryButtonStyle())
-                                                .disabled(!store.isLoggedIn)
-                                                .opacity(store.isLoggedIn ? 1 : 0.45)
-                                        }
+                                        HomeEmptyStateView(loggedIn: store.isLoggedIn, onNewProject: { showNewProject = true })
+                                        .frame(maxWidth: 520)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 60)
+                                        .padding(.vertical, 12)
                                     } else {
                                         StepTabsCardView(
                                             selectedTab: $selectedTab,
@@ -226,7 +209,7 @@ struct ContentView: View {
                                 }
                                 .padding(.horizontal, 12)
                             }
-                            .padding(.bottom, store.homeBanner.isEmpty ? 28 : 100)
+                            .padding(.bottom, store.homeBanner.isEmpty ? 28 : 112)
                         }
                         .scrollDismissesKeyboard(.interactively)
                     }
@@ -244,7 +227,7 @@ struct ContentView: View {
                             .background(Color.black.opacity(0.82))
                             .clipShape(Capsule())
                             .padding(.horizontal, 24)
-                            .padding(.bottom, activeFeature == nil && !wide && !store.homeBanner.isEmpty ? 96 : 26)
+                            .padding(.bottom, activeFeature == nil && !wide && !store.homeBanner.isEmpty ? 108 : 26)
                     }
                     .transition(.opacity)
                     .allowsHitTesting(false)
@@ -262,16 +245,6 @@ struct ContentView: View {
                     )
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if activeFeature == nil {
-                    HomeSyncStatusPillView(
-                        loggedIn: store.isLoggedIn,
-                        isStreaming: store.isStreaming
-                    )
-                    .padding(.trailing, 12)
-                    .padding(.bottom, (!wide && !store.homeBanner.isEmpty) ? 82 : 14)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: store.toast)
@@ -354,130 +327,183 @@ struct BrandHeaderView: View {
         return "v\(version)"
     }
 
+    private var navItems: [String] {
+        store.isAdmin
+            ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
+            : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
+    }
+
+    private func heroNav(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .bold : .medium))
+                .foregroundColor(active ? .white : Color.white.opacity(0.78))
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(active ? Color.white.opacity(0.20) : Color.clear))
+                .overlay(Capsule().stroke(active ? Color.white.opacity(0.26) : Color.clear, lineWidth: active ? 1 : 0))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                Text("爱")
-                    .font(.system(size: 18, weight: .heavy))
-                    .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
-                    .background(AijuTheme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                Text("爱剧AI")
-                    .font(.system(size: 17, weight: .heavy))
-                    .foregroundColor(AijuTheme.text)
-                Text(versionText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(hex: "9A4B20"))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color(hex: "FFF1E6"))
-                    .overlay(Capsule().stroke(Color(hex: "FFD7BC"), lineWidth: 1))
-                    .clipShape(Capsule())
-                if !store.updateLabel.isEmpty {
-                    Button {
-                        if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
-                            UIApplication.shared.open(url)
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(hex: "2A140D"), Color(hex: "5C2415"), Color(hex: "C94712")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Circle()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(width: 164, height: 164)
+                    .offset(x: 130, y: -72)
+                Circle()
+                    .fill(Color(hex: "FFC178").opacity(0.10))
+                    .frame(width: 130, height: 130)
+                    .offset(x: -150, y: 92)
+
+                VStack(spacing: 0) {
+                    HStack(spacing: 11) {
+                        Text("爱")
+                            .font(.system(size: 22, weight: .heavy))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.white.opacity(0.26), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("爱剧AI")
+                                .font(.system(size: 21, weight: .heavy))
+                                .foregroundColor(.white)
+                            Text("AI 短剧导演工作台")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(Color.white.opacity(0.72))
+                                .lineLimit(1)
                         }
-                        store.acceptWebUpdate()
-                    } label: {
-                        Text(store.updateLabel)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(Color(hex: "B42318"))
-                            .padding(.horizontal, 7)
+                        Spacer(minLength: 6)
+                        Button(action: onAccount) {
+                            Text(loggedIn ? "我的账号" : "登录")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.white.opacity(0.15))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.bottom, 11)
+
+                    HStack(spacing: 7) {
+                        Text(versionText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.90))
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color(hex: "FFE4E6"))
-                            .overlay(Capsule().stroke(Color(hex: "FCA5A5"), lineWidth: 1))
+                            .background(Color.white.opacity(0.13))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
                             .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-            }
-
-            HStack(spacing: 2) {
-                Button(action: onHome) {
-                    Text("首页")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(AijuTheme.primary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(AijuTheme.primary.opacity(0.12))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(loggedIn ? Color(hex: "7CE3B0") : Color(hex: "E6C9A8"))
+                                .frame(width: 6, height: 6)
+                            Text(loggedIn ? "云端已同步" : "游客模式")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(Color.white.opacity(0.86))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.12))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                Button(action: { onQuickAction("会员充值") }) {
-                    Text("会员充值")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(AijuTheme.textSecondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                if store.isAdmin {
-                    Button(action: { onQuickAction("会员管理") }) {
-                        Text("会员管理")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(AijuTheme.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 6)
+                        if !store.updateLabel.isEmpty {
+                            Button {
+                                if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
+                                    UIApplication.shared.open(url)
+                                }
+                                store.acceptWebUpdate()
+                            } label: {
+                                Text(store.updateLabel)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(Color(hex: "622307"))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(Color(hex: "FFD9A8"))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 4)
+                        Text("DIRECTOR")
+                            .font(.system(size: 8, weight: .bold))
+                            .kerning(1.7)
+                            .foregroundColor(Color.white.opacity(0.36))
                     }
-                    .buttonStyle(.plain)
-                }
-                Button(action: { onQuickAction("开户代理") }) {
-                    Text("开户代理")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(AijuTheme.textSecondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Button(action: onAccount) {
-                    Text(loggedIn ? "我的账号" : "登录")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(loggedIn ? AijuTheme.teal : AijuTheme.primary)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
+                    .padding(.bottom, 10)
 
-            HStack(spacing: 0) {
-                let navItems: [String] = store.isAdmin
-                    ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
-                    : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
-                ForEach(navItems, id: \.self) { label in
-                    Button(action: { onQuickAction(label) }) {
-                        HStack(spacing: 2) {
-                            Text(label == "API模型配置" ? "API 模型配置" : label)
-                            if label == "AI视频工坊" {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            heroNav("首页", active: true, action: onHome)
+                            heroNav("会员充值") { onQuickAction("会员充值") }
+                            if store.isAdmin {
+                                heroNav("会员管理") { onQuickAction("会员管理") }
+                            }
+                            heroNav("开户代理") { onQuickAction("开户代理") }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 15)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Text("创作工作台")
+                        .font(.system(size: 12.5, weight: .heavy))
+                        .foregroundColor(Color(hex: "2A1C13"))
+                    Text("一站式 AI 短剧工具")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(Color(hex: "8A7564"))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("左右滑动 →")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Color(hex: "B48E73"))
+                        .lineLimit(1)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(navItems, id: \.self) { label in
+                            HomeFeatureTileView(label: label) {
+                                onQuickAction(label)
                             }
                         }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(AijuTheme.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.vertical, 1)
                 }
             }
-            .background(AijuTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.4), lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
-            .padding(.top, 1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(Color(hex: "FFFDF9"))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color(hex: "E8D9CA"), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: Color(hex: "3D2716").opacity(0.05), radius: 6, y: 2)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
-        .background(AijuTheme.bg)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 }
 
@@ -488,73 +514,127 @@ struct ProjectControlCardView: View {
     let onCheckScript: () -> Void
     let onDeleteProject: () -> Void
 
+    private var projectChars: Int {
+        (store.currentProject?.segments ?? []).reduce(0) { $0 + $1.content.count }
+    }
+
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(AijuTheme.primary)
-                    .frame(width: 7, height: 7)
-                Text("当前项目")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AijuTheme.textSecondary)
-                Menu {
-                    ForEach(store.projects) { project in
-                        Button {
-                            store.selectProject(project.id)
-                        } label: {
-                            Text(project.name + (project.isDemo ? "（内置示例）" : ""))
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(store.currentProject?.name ?? "未选择项目")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(AijuTheme.text)
-                            .lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text("片")
+                    .font(.system(size: 15, weight: .heavy))
+                    .foregroundColor(Color(hex: "D2521C"))
+                    .frame(width: 36, height: 36)
+                    .background(Color(hex: "FFEFE3"))
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("当前项目")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .kerning(1)
+                            .foregroundColor(Color(hex: "8B7563"))
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(AijuTheme.textSecondary)
+                        Button(action: onManage) {
+                            Text("项目管理 ›")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(Color(hex: "B45309"))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .background(AijuTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if store.currentProject != nil {
-                HStack(spacing: 8) {
-                    Button("保存") {
-                        store.saveCurrentProject()
-                    }
-                    .buttonStyle(AijuPrimaryButtonStyle())
-                    .opacity(store.isLoggedIn ? 1 : 0.45)
-                    .disabled(!store.isLoggedIn)
-
-                    Button("剧本检查") {
-                        onCheckScript()
-                    }
-                    .buttonStyle(AijuOutlineButtonStyle())
-
-                    Button(action: onDeleteProject) {
-                        Text("删除")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Color(hex: "B3261E"))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(AijuTheme.surface)
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Menu {
+                        ForEach(store.projects) { project in
+                            Button {
+                                store.selectProject(project.id)
+                            } label: {
+                                Text(project.name + (project.isDemo ? "（内置示例）" : ""))
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(store.currentProject?.name ?? "未选择项目")
+                                .font(.system(size: 16, weight: .heavy))
+                                .foregroundColor(Color(hex: "2A1B12"))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("切换 ▾")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(Color(hex: "C4531C"))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(hex: "FFF3E8"))
+                                .overlay(Capsule().stroke(Color(hex: "F2D6BF"), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
                     }
                     .buttonStyle(.plain)
                 }
             }
+
+            if store.currentProject != nil {
+                HStack(spacing: 8) {
+                    HomeStatTileView(label: "文稿字数", value: "\(projectChars)")
+                    HomeStatTileView(label: "角色", value: "\(store.currentProject?.characters.count ?? 0)")
+                    HomeStatTileView(label: "分镜", value: "\(store.currentProject?.shots.count ?? 0)")
+                }
+                .padding(.top, 12)
+
+                HStack(spacing: 8) {
+                    Button {
+                        store.saveCurrentProject()
+                    } label: {
+                        Text("保存")
+                            .font(.system(size: 13, weight: .heavy))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color(hex: "F26A2A"), Color(hex: "D64A12")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.isLoggedIn)
+                    .opacity(store.isLoggedIn ? 1 : 0.45)
+
+                    Button(action: onCheckScript) {
+                        Text("剧本检查")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(Color(hex: "3A281C"))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color(hex: "FFFDF9"))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color(hex: "DCC9B7"), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onDeleteProject) {
+                        Text("删除")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(Color(hex: "B3261E"))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color(hex: "FFF5F2"))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color(hex: "F3CEC3"), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: 86)
+                }
+                .padding(.top, 11)
+            }
         }
-        .padding(10)
-        .aijuCard()
+        .padding(14)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color(hex: "E9DACB"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color(hex: "3D2716").opacity(0.06), radius: 6, y: 2)
     }
 }
 
@@ -565,26 +645,47 @@ struct StepTabsCardView: View {
     let onUploadScript: () -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Text("创作流程")
+                    .font(.system(size: 12.5, weight: .heavy))
+                    .foregroundColor(Color(hex: "2A1C13"))
+                Text("从想法到成片")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color(hex: "907B69"))
+                Spacer()
+                Text("4 个步骤")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Color(hex: "B88E6D"))
+            }
+
             HStack(spacing: 7) {
                 ForEach(StudioTab.allCases) { tab in
                     let selected = selectedTab == tab.rawValue
                     Button {
                         selectedTab = tab.rawValue
                     } label: {
-                        Text(tab.numberedTitle)
-                            .font(.system(size: 13, weight: selected ? .bold : .semibold))
-                            .foregroundColor(selected ? AijuTheme.primary : AijuTheme.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(selected ? AijuTheme.primary.opacity(0.12) : AijuTheme.surfaceVariant.opacity(0.45))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .stroke(selected ? AijuTheme.primary.opacity(0.4) : AijuTheme.line.opacity(0.6), lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        VStack(spacing: 4) {
+                            Text("\(tab.rawValue + 1)")
+                                .font(.system(size: 11, weight: .heavy))
+                                .foregroundColor(selected ? .white : Color(hex: "7C6857"))
+                                .frame(width: 24, height: 24)
+                                .background(selected ? Color(hex: "E85D2A") : Color(hex: "EDE2D6"))
+                                .clipShape(Circle())
+                            Text(tab.title)
+                                .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
+                                .foregroundColor(selected ? Color(hex: "B84312") : Color(hex: "6C5A4A"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(selected ? Color(hex: "FFF2E6") : Color(hex: "F9F4ED"))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(selected ? Color(hex: "E9A36E") : Color(hex: "EADFD4"), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -595,29 +696,48 @@ struct StepTabsCardView: View {
                     onNewProject()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                        Text("新建")
+                        Text("＋")
+                            .font(.system(size: 15, weight: .heavy))
+                        Text("新建项目")
+                            .font(.system(size: 13, weight: .heavy))
                     }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(hex: "F26A2A"), Color(hex: "D64A12")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
-                .buttonStyle(AijuPrimaryButtonStyle())
-                .opacity(loggedIn ? 1 : 0.45)
+                .buttonStyle(.plain)
                 .disabled(!loggedIn)
+                .opacity(loggedIn ? 1 : 0.45)
 
                 Button {
                     onUploadScript()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("上传剧本")
-                    }
+                    Text("上传剧本")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundColor(loggedIn ? Color(hex: "3A281C") : Color(hex: "9B8878"))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color(hex: "FFFDF9"))
+                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color(hex: "DCC9B7"), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
-                .buttonStyle(AijuOutlineButtonStyle())
-                .opacity(loggedIn ? 1 : 0.45)
+                .buttonStyle(.plain)
                 .disabled(!loggedIn)
             }
         }
-        .padding(10)
-        .aijuCard()
+        .padding(12)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color(hex: "E9DACB"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color(hex: "3D2716").opacity(0.06), radius: 6, y: 2)
     }
 }
 
@@ -634,14 +754,22 @@ struct WideBrandHeaderView: View {
         return "v\(version)"
     }
 
-    private func navButton(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private var navItems: [String] {
+        store.isAdmin
+            ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
+            : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
+    }
+
+    private func heroNav(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: active ? .bold : .medium))
-                .foregroundColor(active ? AijuTheme.primary : AijuTheme.textSecondary)
-                .padding(.horizontal, 10)
+                .font(.system(size: 12, weight: active ? .bold : .medium))
+                .foregroundColor(active ? .white : Color.white.opacity(0.78))
+                .lineLimit(1)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(active ? AijuTheme.primary.opacity(0.12) : Color.clear)
+                .background(Capsule().fill(active ? Color.white.opacity(0.20) : Color.clear))
+                .overlay(Capsule().stroke(active ? Color.white.opacity(0.26) : Color.clear, lineWidth: active ? 1 : 0))
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -649,119 +777,167 @@ struct WideBrandHeaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("爱")
-                    .font(.system(size: 20, weight: .heavy))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 40)
-                    .background(AijuTheme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(hex: "2A140D"), Color(hex: "5C2415"), Color(hex: "C94712")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Circle()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(width: 240, height: 240)
+                    .offset(x: 420, y: -110)
+                Circle()
+                    .fill(Color(hex: "FFC178").opacity(0.10))
+                    .frame(width: 180, height: 180)
+                    .offset(x: -520, y: 95)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("爱剧AI")
-                        .font(.system(size: 17, weight: .heavy))
-                        .foregroundColor(AijuTheme.text)
-                    Text("DRAMA STUDIO")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .kerning(1.4)
-                        .foregroundColor(AijuTheme.textSecondary.opacity(0.75))
-                }
-
-                Text(versionText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(hex: "9A4B20"))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color(hex: "FFF1E6"))
-                    .overlay(Capsule().stroke(Color(hex: "FFD7BC"), lineWidth: 1))
-                    .clipShape(Capsule())
-
-                if !store.updateLabel.isEmpty {
-                    Button {
-                        if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
-                            UIApplication.shared.open(url)
-                        }
-                        store.acceptWebUpdate()
-                    } label: {
-                        Text(store.updateLabel)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(Color(hex: "B42318"))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color(hex: "FFE4E6"))
-                            .overlay(Capsule().stroke(Color(hex: "FCA5A5"), lineWidth: 1))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 2) {
-                    navButton("首页", active: true, action: onHome)
-                    navButton("会员充值") { onQuickAction("会员充值") }
-                    if store.isAdmin {
-                        navButton("会员管理") { onQuickAction("会员管理") }
-                    }
-                    navButton("开户代理") { onQuickAction("开户代理") }
-
-                    Button(action: onAccount) {
-                        Text(loggedIn ? "我的账号" : "登录")
-                            .font(.system(size: 13, weight: .bold))
+                VStack(spacing: 0) {
+                    HStack(spacing: 11) {
+                        Text("爱")
+                            .font(.system(size: 22, weight: .heavy))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 7)
-                            .background(loggedIn ? AijuTheme.teal : AijuTheme.primary)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.white.opacity(0.26), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("爱剧AI")
+                                .font(.system(size: 20, weight: .heavy))
+                                .foregroundColor(.white)
+                            Text("AI DRAMA STUDIO · 一站式短剧导演工作台")
+                                .font(.system(size: 9, weight: .semibold))
+                                .kerning(1.1)
+                                .foregroundColor(Color.white.opacity(0.64))
+                                .lineLimit(1)
+                        }
+                        Text(versionText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.90))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.13))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
                             .clipShape(Capsule())
+                        if !store.updateLabel.isEmpty {
+                            Button {
+                                if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
+                                    UIApplication.shared.open(url)
+                                }
+                                store.acceptWebUpdate()
+                            } label: {
+                                Text(store.updateLabel)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(Color(hex: "622307"))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(Color(hex: "FFD9A8"))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 4) {
+                            heroNav("首页", active: true, action: onHome)
+                            heroNav("会员充值") { onQuickAction("会员充值") }
+                            if store.isAdmin {
+                                heroNav("会员管理") { onQuickAction("会员管理") }
+                            }
+                            heroNav("开户代理") { onQuickAction("开户代理") }
+                            Button(action: onAccount) {
+                                Text(loggedIn ? "我的账号" : "登录")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(Color.white.opacity(0.18))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.26), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.leading, 2)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(loggedIn ? Color(hex: "7CE3B0") : Color(hex: "E6C9A8"))
+                                    .frame(width: 6, height: 6)
+                                Text(loggedIn ? "云端已同步" : "游客模式")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(Color.white.opacity(0.86))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.12))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 4)
+                    .padding(.bottom, 13)
 
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(AijuTheme.green)
-                            .frame(width: 6, height: 6)
-                        Text("服务在线 · 可用")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(Color(hex: "374151"))
+                    HStack(spacing: 10) {
+                        Text("快捷功能")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .kerning(1.2)
+                            .foregroundColor(Color.white.opacity(0.58))
                             .lineLimit(1)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(navItems, id: \.self) { label in
+                                    Button {
+                                        onQuickAction(label)
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text(label == "API模型配置" ? "API 模型配置" : label)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundColor(Color.white.opacity(0.92))
+                                                .lineLimit(1)
+                                            if label == "AI视频工坊" {
+                                                Text("▾")
+                                                    .font(.system(size: 10))
+                                                    .foregroundColor(Color.white.opacity(0.68))
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(Color.white.opacity(0.12))
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.86))
-                    .overlay(Capsule().stroke(Color(hex: "E5E7EB"), lineWidth: 1))
-                    .clipShape(Capsule())
-                    .padding(.leading, 6)
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 12)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
 
-            let availableWidth = max(0, screenWidth - 64)
-            let linksWidth = min(availableWidth * 0.69, 666)
-            let adWidth = min(max(0, availableWidth - linksWidth - 14), 420)
-            HStack(spacing: 14) {
-                Spacer(minLength: 0)
-                if !store.homeBanner.isEmpty {
+            if !store.homeBanner.isEmpty {
+                HStack {
+                    Spacer(minLength: 0)
                     HomeAdBannerView(
                         isAdmin: store.isAdmin,
                         onOpenSettings: { onQuickAction("APP广告") },
                         wide: true
                     )
-                    .frame(width: adWidth)
+                    .frame(width: min(420, max(0, screenWidth - 64)))
                 }
-                WideQuickLinksView(
-                    isAdmin: store.isAdmin,
-                    onQuickAction: onQuickAction
-                )
-                .frame(width: linksWidth)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 2)
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 5)
-
-            Divider().opacity(0.35)
         }
-        .background(AijuTheme.bg)
     }
 }
 
