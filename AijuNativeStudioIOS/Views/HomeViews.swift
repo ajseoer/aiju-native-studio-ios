@@ -66,6 +66,10 @@ struct ConversationCardView: View {
                             onEdit: editAction
                         )
                     }
+                    if let choice = store.directorChoice, !store.isStreaming {
+                        DirectorChoicePanelView(choice: choice)
+                            .padding(.top, 6)
+                    }
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 2)
@@ -169,6 +173,129 @@ struct ConversationCardView: View {
         }
         .padding(12)
         .aijuCard(color: AijuTheme.chatBg, radius: 18, borderColor: AijuTheme.primaryDark.opacity(0.12))
+    }
+}
+
+struct DirectorChoicePanelView: View {
+    @EnvironmentObject var store: StudioStore
+    let choice: DirectorChoiceState
+    private let badges = ["①", "②", "③", "④", "⑤"]
+
+    private var badgeText: (Int) -> String {
+        { idx in idx < badges.count ? badges[idx] : "\(idx + 1)." }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(choice.stage)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(Color(hex: "B4531B"))
+                Text(choice.title)
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundColor(Color(hex: "2F231A"))
+                    .lineLimit(1)
+            }
+            if !choice.question.isEmpty {
+                Text(choice.question)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Color(hex: "5A4636"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(choice.options) { opt in
+                Button {
+                    store.chooseDirectorOption(opt.index)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(badgeText(opt.index))
+                                .font(.system(size: 15, weight: .heavy))
+                                .foregroundColor(Color(hex: "C25A1E"))
+                            Text(opt.title)
+                                .font(.system(size: 13, weight: .heavy))
+                                .foregroundColor(Color(hex: "2F231A"))
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                            if opt.index == choice.recommended {
+                                Text("推荐")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(Color(hex: "1F7A4B"))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color(hex: "DFF3E5"))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        if choice.stage == "outline" {
+                            if !opt.outline.isEmpty {
+                                Text(opt.outline)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(Color(hex: "3A2C20"))
+                                    .lineSpacing(3)
+                                    .lineLimit(10)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 2)
+                            }
+                        } else {
+                            ForEach(Array(opt.fields.enumerated()), id: \.offset) { _, f in
+                                if f.count >= 2 {
+                                    HStack(alignment: .top, spacing: 2) {
+                                        Text("\(f[0])：")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(Color(hex: "B4531B"))
+                                        Text(f[1])
+                                            .font(.system(size: 11))
+                                            .foregroundColor(Color(hex: "3A2C20"))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(.top, 1)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(opt.index == choice.recommended ? Color(hex: "FFF8ED") : Color(hex: "FFFEFB"))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(opt.index == choice.recommended ? Color(hex: "E09B55") : Color(hex: "704F32").opacity(0.18), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            if !choice.reason.isEmpty {
+                Text("推荐理由：\(choice.reason)")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(Color(hex: "7A5A42"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                if choice.stage == "genre" {
+                    miniButton("①+②混搭") { store.mixDirectorGenre() }
+                    miniButton("你来定") { store.decideDirectorGenre() }
+                }
+                Spacer()
+                miniButton("↻ 换一批") { store.refreshDirectorChoice() }
+            }
+        }
+        .padding(10)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func miniButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Color(hex: "5F4B3B"))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color(hex: "FFFDF9"))
+                .overlay(Capsule().stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 

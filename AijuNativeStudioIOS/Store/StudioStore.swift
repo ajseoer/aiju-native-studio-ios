@@ -21,6 +21,30 @@ final class StudioStore: ObservableObject {
     private var autoGitPending = Set<String>()
     @Published var agentMessages: [AgentMessage] = []
     @Published var isStreaming: Bool = false
+    @Published var directorChoice: DirectorChoiceState?
+    private var directorIdea: String = ""
+    private var directorStyle: String = PromptLibrary.defaultStyle
+    private var directorTotal: Int = PromptLibrary.defaultTotalSeconds
+    private var directorAnswers: [String: String] = [:]
+    private var directorBible: [String: Any]?
+    private var directorOutline: String = ""
+    private var directorEpisode: Int = 1
+    private var directorLastGenreOptions: [String] = []
+    private let fallbackMarketOptions: [String] = [
+        "国内市场：中文语境，面向红果/抖音等竖屏短剧平台，强情绪快节奏，尺度偏安全",
+        "海外欧美市场：英文人名与欧美场景，强设定、直球冲突和反转，尺度更开放",
+        "东南亚/日韩市场：本地化人物关系，强情绪与家庭/阶层反转，中等尺度"
+    ]
+    private let fallbackAudienceOptions: [String] = [
+        "女频向：重情感关系、代入感和主角成长，情绪细节要足",
+        "男频向：重目标推进、对抗升级和爽点释放，节奏要硬",
+        "泛受众：弱化性别标签，用强冲突和普世情绪破圈"
+    ]
+    private let fallbackLeadOptions: [String] = [
+        "女性成长/女强视角：主角从低处起步，靠能力或底牌完成反击",
+        "男性逆袭/小人物视角：底层主角被轻视后凭证据、身份或本事翻盘",
+        "双强/群像/反派视角：主角与对手势均力敌，或用反派/旁观者视角切入"
+    ]
     @Published var toast: String?
     @Published var authError: String?
     @Published var videoStatus: String = ""
@@ -990,16 +1014,90 @@ final class StudioStore: ObservableObject {
         agentMessages = [
             AgentMessage(
                 role: "assistant",
-                content: "我是短剧总导演 Agent，你只需要给一个想法，剩下的交给我一步步拆成能直接拍的剧本。\n\n【输入怎么写】主角是谁 + 遇到什么困境 + 最想要的反转或爽点。\n例：现代医生穿成冷宫弃妃，太后寿宴上有人窒息，太医不敢碰凤体，她冒险施救并赐命翻案。\n\n【接下来会发生什么】我会先根据你的想法给出 3 个短剧样式/故事方向（含题材、核心设定、主角、主要矛盾、开头钩子和结局）；你可以选①、点「①+②混搭」、点「↻ 换一批」再发散或自己写；选定后我再写核心设定、分集大纲和第 1 集。"
+                content: "我是短剧总导演 Agent。你只需要给一个想法，剩下的交给我一步步拆成能直接拍的剧本。\n\n【输入怎么写】主角是谁 + 遇到什么困境 + 最想要的反转或爽点。\n例：现代医生穿成冷宫弃妃，太后寿宴上有人窒息，太医不敢碰凤体，她冒险施救并赌命翻案。\n\n【接下来会发生什么】我会先根据你的想法给出 3 个短剧样式/故事方向（含题材、核心设定、主角、主要矛盾、开头钩子和结局）；你可以选①、点「①+②混搭」、点「↻ 换一批」再发散或自己写；选定后我再写核心设定、分集大纲和第 1 集。\n\n过程中随时可以：直接输入新想法重开、修改风格、点「你来定」，或按停止按钮中断。"
             )
         ]
+    }
+
+    private func resetDirectorState(idea: String = "", style: String = PromptLibrary.defaultStyle, total: Int = PromptLibrary.defaultTotalSeconds) {
+        directorIdea = idea
+        directorStyle = style
+        directorTotal = total
+        directorAnswers = [:]
+        directorBible = nil
+        directorOutline = ""
+        directorEpisode = 1
+        directorLastGenreOptions = []
+        directorChoice = nil
     }
 
     func resetAgentConversation() {
         if isStreaming { return }
         agentMessages = []
+        resetDirectorState()
         ensureAgentGreeting()
         showToast("已重来，Agent 对话已重置")
+    }
+
+    private func setAgentMessage(_ id: UUID, _ content: String, streaming: Bool = false) {
+        if let idx = agentMessages.firstIndex(where: { $0.id == id }) {
+            agentMessages[idx].content = content
+            agentMessages[idx].streaming = streaming
+        }
+    }
+
+    private func directorStateJson() -> [String: Any] {
+        [
+            "idea": directorIdea,
+            "style": directorStyle,
+            "total_seconds": directorTotal,
+            "answers": directorAnswers,
+            "questions": [[String: Any]](),
+            "has_bible": directorBible != nil,
+            "has_outline": !directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "episode_count": 0,
+            "last_episode_tail": ""
+        ]
+    }
+
+    private func directorAgentRequest(_ message: String) async throws -> [String: Any] {
+        let payload: [String: Any] = [
+            "task": "novel_chat",
+            "mode": "director_agent",
+            "style": directorStyle,
+            "message": message,
+            "state": directorStateJson(),
+            "total_seconds": directorTotal,
+            "show_thinking": false
+        ]
+        let res = try await voiceApi.promoWait(payload: payload)
+        let data = (res["data"] as? [String: Any]) ?? res
+        if let err = data["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw VoiceApiError(err)
+        }
+        return data
+    }
+
+    private func directorAssistantRequest(_ instruction: String) async throws -> String {
+        let payload: [String: Any] = [
+            "task": "novel_chat",
+            "mode": "assistant",
+            "style": directorStyle,
+            "document": "",
+            "instruction": instruction,
+            "messages": [["role": "user", "content": directorIdea]],
+            "seg": 15,
+            "total_seconds": directorTotal,
+            "show_thinking": false
+        ]
+        let res = try await voiceApi.promoWait(payload: payload)
+        let data = (res["data"] as? [String: Any]) ?? res
+        if let err = data["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw VoiceApiError(err)
+        }
+        let reply = ((data["reply"] as? String) ?? (res["reply"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reply.isEmpty else { throw VoiceApiError("AI 没有返回内容") }
+        return reply
     }
 
     func submitPrompt(prompt: String, style: String, totalSeconds: Int) {
@@ -1016,78 +1114,449 @@ final class StudioStore: ObservableObject {
         let styleName = style.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PromptLibrary.defaultStyle : style
         let total = PromptLibrary.durations.contains(totalSeconds) ? totalSeconds : PromptLibrary.defaultTotalSeconds
         ensureAgentGreeting()
-        let history: [[String: Any]] = agentMessages.filter {
-            !$0.streaming && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }.suffix(40).map { m in
-            ["role": m.role == "user" ? "user" : "assistant", "content": m.content]
-        }
+        resetDirectorState(idea: clean, style: styleName, total: total)
         agentMessages.append(AgentMessage(role: "user", content: clean))
-        agentMessages.append(AgentMessage(role: "assistant", content: "正在请求爱剧AI Agent…", streaming: true))
+        agentMessages.append(AgentMessage(role: "assistant", content: "导演正在理解你的想法，准备生成 3 个短剧样式/故事方向…", streaming: true))
         let assistantID = agentMessages.last!.id
         isStreaming = true
         streamTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let currentDoc = self.currentProject?.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n") ?? ""
-                let payload: [String: Any] = [
-                    "task": "novel_chat",
-                    "mode": "script",
-                    "style": styleName,
-                    "document": currentDoc,
-                    "total_seconds": total,
-                    "episode_no": 1,
-                    "previous_episodes": [[String: Any]](),
-                    "instruction": clean,
-                    "messages": Array(history),
-                    "seg": 15
-                ]
-                let r = try await self.voiceApi.promoWait(payload: payload)
-                if Task.isCancelled {
-                    if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                        self.agentMessages[idx].content = "已停止生成，可以调整想法后重新发送。"
-                        self.agentMessages[idx].streaming = false
-                    }
-                    self.isStreaming = false
-                    self.showToast("已停止生成")
-                    return
-                }
-                let d: [String: Any] = (r["data"] as? [String: Any]) ?? r
-                if let err = d["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    throw VoiceApiError(err)
-                }
-                let reply = (d["reply"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !reply.isEmpty else { throw VoiceApiError("AI 没有返回内容") }
-                if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                    self.agentMessages[idx].content = reply
-                    self.agentMessages[idx].streaming = false
-                }
-                let segments = ScriptAnalyzer.parseSegments(reply)
-                let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
-                if looksLikeScript && !segments.isEmpty {
-                    var pid = self.currentProject?.id
-                    if pid == nil || self.currentProject?.isDemo == true {
-                        let shortName = String(clean.prefix(12))
-                        pid = self.createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
-                    }
-                    if let targetID = pid, let index = self.projects.firstIndex(where: { $0.id == targetID }) {
-                        self.projects[index].segments = segments
-                        self.projects[index].characters = ScriptAnalyzer.extractCharacters(reply)
-                        self.projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
-                        self.projects[index].updatedAt = Date()
-                        self.saveProjects()
-                        self.scheduleAutoGitRuleLoop(projectId: targetID)
-                    }
-                }
-                self.showToast("Agent 已回复")
+                let data = try await self.directorAgentRequest(clean)
+                try await self.handleDirectorAgentData(data, assistantID: assistantID)
+            } catch is CancellationError {
+                self.setAgentMessage(assistantID, "已停止生成，可以调整想法后重新发送。")
+                self.showToast("已停止生成")
             } catch {
-                if let idx = self.agentMessages.firstIndex(where: { $0.id == assistantID }) {
-                    self.agentMessages[idx].content = "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
-                    self.agentMessages[idx].streaming = false
-                }
+                self.setAgentMessage(assistantID, "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
                 self.showToast("Agent 请求失败")
             }
             self.isStreaming = false
             self.streamTask = nil
+        }
+    }
+
+    private func launchDirectorFollowup(assistantID: UUID, _ work: @escaping () async throws -> Void) {
+        isStreaming = true
+        streamTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                try await work()
+            } catch is CancellationError {
+                self.setAgentMessage(assistantID, "已停止生成，可以调整想法后重新发送。")
+                self.showToast("已停止生成")
+            } catch {
+                self.setAgentMessage(assistantID, "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+                self.showToast("Agent 请求失败")
+            }
+            self.isStreaming = false
+            self.streamTask = nil
+        }
+    }
+
+    private func handleDirectorAgentData(_ data: [String: Any], assistantID: UUID) async throws {
+        if let ans = data["answers"] as? [String: Any] {
+            for (k, v) in ans {
+                let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty && s != "<null>" { directorAnswers[k] = s }
+            }
+        } else if let ans = data["answers"] as? [String: String] {
+            for (k, v) in ans where !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                directorAnswers[k] = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let reply = ((data["reply"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reply.isEmpty { setAgentMessage(assistantID, reply) }
+        let action = (data["action"] as? String ?? "reply").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch action {
+        case "ask":
+            let q = data["question"] as? [String: Any]
+            let key = ((data["question_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? (q?["key"] as? String) ?? "genre"
+            if let choice = parseGenreChoice(q, key: key) {
+                directorChoice = choice
+                directorLastGenreOptions = choice.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
+                if reply.isEmpty { setAgentMessage(assistantID, "请选择一个短剧样式/故事方向：") }
+            } else {
+                setAgentMessage(assistantID, reply.isEmpty ? "请继续回答导演的问题。" : reply)
+            }
+        case "generate_bible":
+            setAgentMessage(assistantID, reply.isEmpty ? "四个方向定了，我先写核心设定和项目守则。" : reply)
+            agentMessages.append(AgentMessage(role: "assistant", content: "正在生成 3 个核心设定选项…", streaming: true))
+            let nextID = agentMessages.last!.id
+            try await requestBibleOptions(assistantID: nextID, refresh: false)
+        case "generate_outline":
+            setAgentMessage(assistantID, reply.isEmpty ? "设定好了，我来拟分集大纲。" : reply)
+            agentMessages.append(AgentMessage(role: "assistant", content: "正在生成 3 个分集大纲选项…", streaming: true))
+            let nextID = agentMessages.last!.id
+            try await requestOutlineOptions(assistantID: nextID, refresh: false)
+        case "write_episode":
+            let ep = max(1, (data["episode"] as? Int) ?? 1)
+            setAgentMessage(assistantID, reply.isEmpty ? "开始写第 \(ep) 集。" : reply)
+            agentMessages.append(AgentMessage(role: "assistant", content: "正在写第 \(ep) 集…", streaming: true))
+            let nextID = agentMessages.last!.id
+            try await writeDirectorEpisode(assistantID: nextID, ep: ep)
+        default:
+            directorChoice = nil
+            if reply.isEmpty { setAgentMessage(assistantID, "收到。") }
+        }
+    }
+
+    private func parseGenreChoice(_ q: [String: Any]?, key: String = "genre") -> DirectorChoiceState? {
+        guard let q = q else { return nil }
+        var arr: [Any] = []
+        if let a = q["options"] as? [Any] { arr = a } else if let a = q["options"] as? [String] { arr = a }
+        var opts: [DirectorChoiceOption] = []
+        for (i, item) in arr.enumerated() {
+            let raw = String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty { continue }
+            let parts = raw.components(separatedBy: CharacterSet(charactersIn: "｜|")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            var fields: [[String]] = []
+            var title = ""
+            for p in parts {
+                if let r = p.range(of: "：") ?? p.range(of: ":") {
+                    let k = String(p[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let v = String(p[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if k == "方向名" && title.isEmpty { title = v }
+                    if !v.isEmpty { fields.append([k, v]) }
+                }
+            }
+            if title.isEmpty { title = fields.first?.last ?? String(raw.prefix(24)) }
+            opts.append(DirectorChoiceOption(index: i, title: title, fields: fields, raw: raw))
+        }
+        if opts.isEmpty { return nil }
+        let recRaw = (q["recommended"] as? Int) ?? Int(String(describing: q["recommended"] ?? 0)) ?? 0
+        let rec = max(0, min(opts.count - 1, recRaw))
+        return DirectorChoiceState(
+            stage: key,
+            title: (q["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (q["label"] as? String)! : (key == "genre" ? "生成样式" : key),
+            question: (q["question"] as? String) ?? "你想生成哪种样式的短剧？",
+            options: opts,
+            recommended: rec,
+            reason: (q["reason"] as? String) ?? ""
+        )
+    }
+
+    private func extractJsonValue(_ raw: String) -> Any? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("```") {
+            s = s.replacingOccurrences(of: "^```[a-zA-Z]*\\s*", with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: "\\s*```$", with: "", options: .regularExpression)
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let data = s.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) {
+            return obj
+        }
+        let chars = Array(s)
+        guard let start = chars.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+        let closing: Character = chars[start] == "{" ? "}" : "]"
+        guard let end = chars.lastIndex(of: closing), end > start else { return nil }
+        let sub = String(chars[start...end])
+        if let data = sub.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) {
+            return obj
+        }
+        return nil
+    }
+
+    private func parseBibleOptions(_ reply: String) -> (options: [DirectorChoiceOption], recommended: Int, reason: String)? {
+        guard let data = extractJsonValue(reply) else { return nil }
+        let arr: [Any]
+        if let a = data as? [Any] { arr = a }
+        else if let d = data as? [String: Any], let a = d["options"] as? [Any] { arr = a }
+        else { return nil }
+        var list: [DirectorChoiceOption] = []
+        for (i, item) in arr.enumerated() {
+            guard let o = item as? [String: Any] else { continue }
+            let title = ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "核心设定 \(i + 1)" : ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var fields: [[String]] = []
+            for (label, key) in [("背景", "background"), ("记忆点", "memory_point"), ("调性", "tone")] {
+                let v = ((o[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { fields.append([label, v]) }
+            }
+            if let chars = o["characters"] as? [[String: Any]] {
+                let names = chars.compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !names.isEmpty { fields.append(["人物", names.joined(separator: "、")]) }
+            }
+            if let rules = o["rules"] as? [Any] {
+                let rs = rules.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !rs.isEmpty { fields.append(["守则", rs.joined(separator: "；")]) }
+            }
+            list.append(DirectorChoiceOption(index: i, title: title, fields: fields, raw: title, json: o))
+        }
+        if list.isEmpty { return nil }
+        let d = data as? [String: Any]
+        let recRaw = (d?["recommended"] as? Int) ?? 0
+        let rec = max(0, min(list.count - 1, recRaw))
+        return (list, rec, (d?["reason"] as? String) ?? "")
+    }
+
+    private func parseOutlineOptions(_ reply: String) -> (options: [DirectorChoiceOption], recommended: Int, reason: String)? {
+        guard let data = extractJsonValue(reply) else { return nil }
+        let arr: [Any]
+        if let a = data as? [Any] { arr = a }
+        else if let d = data as? [String: Any], let a = d["options"] as? [Any] { arr = a }
+        else { return nil }
+        var list: [DirectorChoiceOption] = []
+        for (i, item) in arr.enumerated() {
+            guard let o = item as? [String: Any] else { continue }
+            let outline = ((o["outline"] as? String) ?? (o["text"] as? String) ?? (o["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if outline.isEmpty { continue }
+            let rawTitle = ((o["title"] as? String) ?? (o["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.isEmpty ? "大纲方向 \(i + 1)" : rawTitle
+            list.append(DirectorChoiceOption(index: i, title: title, fields: [["分集大纲", outline]], raw: title, outline: outline))
+        }
+        if list.isEmpty { return nil }
+        let d = data as? [String: Any]
+        let recRaw = (d?["recommended"] as? Int) ?? 0
+        let rec = max(0, min(list.count - 1, recRaw))
+        return (list, rec, (d?["reason"] as? String) ?? "")
+    }
+
+    private func formatDirectorBible() -> String {
+        guard let b = directorBible else { return "" }
+        var lines: [String] = []
+        for (label, key) in [("标题", "title"), ("市场", "market"), ("受众", "audience"), ("题材", "genre"), ("主角", "protagonist"), ("背景", "background"), ("反派", "antagonist"), ("记忆点", "memory_point"), ("调性", "tone")] {
+            let v = ((b[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { lines.append("\(label)：\(v)") }
+        }
+        if let rules = b["rules"] as? [Any] {
+            let rs = rules.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !rs.isEmpty { lines.append("守则：\(rs.joined(separator: "；"))") }
+        }
+        if let chars = b["characters"] as? [[String: Any]], !chars.isEmpty {
+            lines.append("【人物锁定表】")
+            for (i, c) in chars.enumerated() {
+                let name = ((c["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let bits: [String] = [
+                    ("role", "定位"), ("gender_age", "性别年龄"), ("identity", "身份"), ("appearance", "固定外貌"), ("outfit", "固定服装"), ("voice", "声音"), ("relationship", "关系")
+                ].compactMap { key, label in
+                    let v = ((c[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return v.isEmpty ? nil : "\(label)：\(v)"
+                }
+                lines.append("\(i + 1). \(name)\(bits.isEmpty ? "" : "｜" + bits.joined(separator: "；"))")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func buildBibleInstruction(refreshInfo: String = "") -> String {
+        let answerText = [("market", "市场"), ("audience", "受众"), ("lead", "主角人设"), ("genre", "题材类型")].compactMap { key, label -> String? in
+            let v = (directorAnswers[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? nil : "\(label)：\(v)"
+        }.joined(separator: "\n")
+        var lines: [String] = []
+        lines.append("你是爱剧AI短剧导演，只输出合法 JSON，不要 markdown 或解释。")
+        lines.append("【用户想法】\n\(directorIdea)")
+        lines.append("【已确认】\n\(answerText)")
+        lines.append("【当前风格】\(directorStyle)")
+        lines.append("请生成 3 个差异明显的核心设定选项：主角身份、核心矛盾、反派压力、主场景和记忆点必须有实质差异；每个选项都要紧扣用户想法、当前风格和已确认方向。")
+        lines.append("每个选项最多 5 条项目守则，背景/反派各不超过100字；memory_point 必须是可拍的反转/打脸结果；人物表写清主角、反派和重要配角。")
+        lines.append("只输出 JSON：{\"recommended\":0,\"reason\":\"推荐理由（不超过80字）\",\"options\":[{\"title\":\"\",\"market\":\"\",\"audience\":\"\",\"genre\":\"\",\"protagonist\":\"\",\"background\":\"\",\"antagonist\":\"\",\"memory_point\":\"\",\"tone\":\"\",\"rules\":[\"...\"],\"characters\":[{\"name\":\"\",\"role\":\"\",\"gender_age\":\"\",\"identity\":\"\",\"appearance\":\"\",\"outfit\":\"\",\"voice\":\"\",\"relationship\":\"\"}],\"episode_title\":\"\"}]}")
+        lines.append("单集时长：\(directorTotal) 秒")
+        if !refreshInfo.isEmpty {
+            lines.append("【换一批】上一批核心设定方向：\(refreshInfo)。请重新生成3个与上一批差异明显的新方向，仍然只输出同一 JSON 格式。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func buildOutlineInstruction(refreshInfo: String = "") -> String {
+        var lines: [String] = []
+        lines.append("你是爱剧AI短剧导演，只输出合法 JSON，不要 markdown 或解释。")
+        lines.append("【核心设定】\n\(formatDirectorBible())")
+        lines.append("【用户想法】\n\(directorIdea)")
+        lines.append("【当前风格】\(directorStyle)")
+        lines.append("请生成 3 个差异明显的分集大纲选项：核心事件、反派策略、反转/爽点、结尾钩子和人物关系走向必须明显不同。")
+        lines.append("每个选项的 outline 字段从第1集写到第6集，每集一行，格式：第N集：核心事件（谁要什么+谁阻拦+本集压/放/压放功能）｜压迫升级：...｜反转/爽点：...｜结尾钩子（注明钩子类型+切断画面）：...；单份大纲控制在700字内。")
+        lines.append("只输出 JSON：{\"recommended\":0,\"reason\":\"推荐理由（不超过80字）\",\"options\":[{\"title\":\"大纲方向名\",\"outline\":\"完整分集大纲文本，每集一行\"}]}")
+        if !refreshInfo.isEmpty {
+            lines.append("【换一批】上一批分集大纲方向：\(refreshInfo)。请重新生成3个与上一批差异明显的新大纲，仍然只输出同一 JSON 格式。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func buildEpisodeInstruction() -> String {
+        let total = max(45, min(270, directorTotal))
+        let nSeg = max(1, Int(round(Double(total) / 45.0)))
+        let minChars = max(300, Int(round(Double(total) * 7.0)))
+        var lines: [String] = []
+        lines.append("你是爱剧AI短剧导演，只输出正文，不要解释，不要 markdown。")
+        lines.append("【核心设定】\n\(formatDirectorBible())")
+        lines.append("【分集大纲】\n\(directorOutline)")
+        lines.append("【用户想法】\n\(directorIdea)")
+        lines.append("【当前风格】\(directorStyle)")
+        lines.append("写第 1 集。只输出正文，段头必须写【第N段｜45秒】，台词写成 角色名：<d>[Chinese] 台词</d>。")
+        lines.append("本集总时长 \(total) 秒，每段45秒，必须且只能写正好 \(nSeg) 段：" + (1...nSeg).map { "【第\($0)段｜45秒】" }.joined())
+        lines.append("每段只能出现1个说话人，由同一人连续说4-8句，总字数70-130字，每句不超过22字；其他角色只写动作/表情反应，绝不写台词。")
+        lines.append("每段写完整事件链：目标→阻碍→策略/反转→可见结果→更强钩子；动作、道具、走位、表情反应和结果写清楚；对白与动作比例接近1:1；整集正文不少于 \(minChars) 字。")
+        lines.append("人物姓名、性别年龄、身份、固定服装发型和声音严格按核心设定人物锁定表执行；禁止旁白、心理活动、字幕、可读长文字、Markdown 和制作术语。")
+        lines.append("结尾停在大纲指定的钩子画面；发现格式或人物问题先在内部改好再输出，不输出自检过程。")
+        return lines.joined(separator: "\n")
+    }
+
+    private func requestBibleOptions(assistantID: UUID, refresh: Bool) async throws {
+        let refreshInfo = refresh ? (directorChoice?.options.map { $0.title }.joined(separator: "；") ?? "") : ""
+        let reply = try await directorAssistantRequest(buildBibleInstruction(refreshInfo: String(refreshInfo.prefix(600))))
+        guard let parsed = parseBibleOptions(reply) else { throw VoiceApiError("导演没有返回可用的核心设定选项") }
+        directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定", question: "请选择一个核心设定方向", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        setAgentMessage(assistantID, "已生成 \(parsed.options.count) 个核心设定选项，请选择一个方向：")
+    }
+
+    private func requestOutlineOptions(assistantID: UUID, refresh: Bool) async throws {
+        let refreshInfo = refresh ? (directorChoice?.options.map { "\($0.title)：\(String($0.outline.prefix(80)))" }.joined(separator: "；") ?? "") : ""
+        let reply = try await directorAssistantRequest(buildOutlineInstruction(refreshInfo: String(refreshInfo.prefix(600))))
+        guard let parsed = parseOutlineOptions(reply) else { throw VoiceApiError("导演没有返回可用的分集大纲选项") }
+        directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲", question: "请选择一个分集大纲方向", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
+        setAgentMessage(assistantID, "已生成 \(parsed.options.count) 个分集大纲选项，请选择一个方向：")
+    }
+
+    private func directorCharacters(reply: String) -> [CharacterProfile] {
+        var out: [CharacterProfile] = []
+        if let chars = directorBible?["characters"] as? [[String: Any]] {
+            for c in chars {
+                let name = ((c["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if name.isEmpty { continue }
+                let persona = [c["role"] as? String, c["gender_age"] as? String, c["identity"] as? String, c["voice"] as? String, c["relationship"] as? String]
+                    .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "；")
+                let look = [c["appearance"] as? String, c["outfit"] as? String]
+                    .compactMap { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "；")
+                out.append(CharacterProfile(name: name, persona: persona, appearance: look))
+            }
+        }
+        return out.isEmpty ? ScriptAnalyzer.extractCharacters(reply) : out
+    }
+
+    private func writeDirectorEpisode(assistantID: UUID, ep: Int) async throws {
+        directorChoice = nil
+        let reply = try await directorAssistantRequest(buildEpisodeInstruction())
+        setAgentMessage(assistantID, reply)
+        let segments = ScriptAnalyzer.parseSegments(reply)
+        let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
+        if looksLikeScript && !segments.isEmpty {
+            var pid = currentProject?.id
+            if pid == nil || currentProject?.isDemo == true {
+                let title = ((directorBible?["episode_title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let shortName = String((title.isEmpty ? directorIdea : title).prefix(12))
+                pid = createProject(name: shortName.isEmpty ? "AI短剧" : shortName, select: true)
+            }
+            if let targetID = pid, let index = projects.firstIndex(where: { $0.id == targetID }) {
+                let chars = directorCharacters(reply: reply)
+                projects[index].segments = segments
+                projects[index].characters = chars
+                projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
+                projects[index].updatedAt = Date()
+                saveProjects()
+                scheduleAutoGitRuleLoop(projectId: targetID)
+            }
+            showToast("第 \(ep) 集已生成")
+        } else {
+            showToast("Agent 已回复")
+        }
+    }
+
+    private func sendDirectorConfirm() {
+        if isStreaming { return }
+        let parts = [("市场", directorAnswers["market"] ?? ""), ("受众", directorAnswers["audience"] ?? ""), ("主角人设", directorAnswers["lead"] ?? ""), ("题材类型", directorAnswers["genre"] ?? "")]
+            .map { "\($0.0)：\($0.1.replacingOccurrences(of: "；", with: "，").replacingOccurrences(of: ";", with: "，"))" }
+            .joined(separator: "；")
+        let msg = "确认回答：\(parts)"
+        agentMessages.append(AgentMessage(role: "user", content: msg))
+        agentMessages.append(AgentMessage(role: "assistant", content: "正在生成核心设定与项目守则…", streaming: true))
+        let assistantID = agentMessages.last!.id
+        launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+            guard let self = self else { return }
+            let data = try await self.directorAgentRequest(msg)
+            try await self.handleDirectorAgentData(data, assistantID: assistantID)
+        }
+    }
+
+    private func applyGenreAndContinue(_ genreValue: String) {
+        directorChoice = nil
+        directorAnswers["genre"] = genreValue
+        directorAnswers["market"] = fallbackMarketOptions[0]
+        let strong = (directorStyle + " " + directorIdea).range(of: "励志逆袭|战神归来|逆袭", options: .regularExpression) != nil
+        directorAnswers["audience"] = fallbackAudienceOptions[strong ? 1 : 0]
+        directorAnswers["lead"] = fallbackLeadOptions[strong ? 1 : 0]
+        sendDirectorConfirm()
+    }
+
+    func chooseDirectorOption(_ index: Int) {
+        guard !isStreaming, let choice = directorChoice, let opt = choice.options.first(where: { $0.index == index }) else { return }
+        switch choice.stage {
+        case "genre":
+            applyGenreAndContinue(opt.raw.isEmpty ? opt.title : opt.raw)
+        case "bible":
+            directorChoice = nil
+            directorBible = opt.json
+            agentMessages.append(AgentMessage(role: "user", content: "选择核心设定：\(opt.title)"))
+            agentMessages.append(AgentMessage(role: "assistant", content: "正在根据核心设定拟分集大纲…", streaming: true))
+            let assistantID = agentMessages.last!.id
+            launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+                guard let self = self else { return }
+                try await self.requestOutlineOptions(assistantID: assistantID, refresh: false)
+            }
+        case "outline":
+            directorChoice = nil
+            directorOutline = opt.outline
+            agentMessages.append(AgentMessage(role: "user", content: "选择分集大纲：\(opt.title)"))
+            agentMessages.append(AgentMessage(role: "assistant", content: "正在按核心设定和大纲写第1集…", streaming: true))
+            let assistantID = agentMessages.last!.id
+            launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+                guard let self = self else { return }
+                try await self.writeDirectorEpisode(assistantID: assistantID, ep: 1)
+            }
+        default:
+            break
+        }
+    }
+
+    func mixDirectorGenre() {
+        guard let choice = directorChoice, choice.stage == "genre", choice.options.count >= 2 else { return }
+        let a = (choice.options[0].raw.isEmpty ? choice.options[0].title : choice.options[0].raw)
+        let b = (choice.options[1].raw.isEmpty ? choice.options[1].title : choice.options[1].raw)
+        applyGenreAndContinue("混搭融合以下方向：【①】\(String(a.prefix(170)))；【②】\(String(b.prefix(170)))")
+    }
+
+    func decideDirectorGenre() {
+        guard let choice = directorChoice, choice.stage == "genre" else { return }
+        let opt = choice.options.first(where: { $0.index == choice.recommended }) ?? choice.options.first
+        guard let picked = opt else { return }
+        applyGenreAndContinue(picked.raw.isEmpty ? picked.title : picked.raw)
+    }
+
+    func refreshDirectorChoice() {
+        guard !isStreaming, let choice = directorChoice else { return }
+        agentMessages.append(AgentMessage(role: "assistant", content: "导演正在换一批选项…", streaming: true))
+        let assistantID = agentMessages.last!.id
+        launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+            guard let self = self else { return }
+            switch choice.stage {
+            case "genre":
+                let avoid = self.directorLastGenreOptions.joined(separator: "、")
+                let payload: [String: Any] = [
+                    "task": "novel_chat",
+                    "mode": "director_question",
+                    "question_key": "genre",
+                    "style": self.directorStyle,
+                    "message": "换一批：请给出与上一批明显不同的 3 个短剧样式方向，不要重复这些已出现的内容：\(avoid.isEmpty ? "无" : String(avoid.prefix(1200)))",
+                    "state": self.directorStateJson(),
+                    "total_seconds": self.directorTotal,
+                    "show_thinking": false
+                ]
+                let res = try await self.voiceApi.promoWait(payload: payload)
+                let data = (res["data"] as? [String: Any]) ?? res
+                if let err = data["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw VoiceApiError(err) }
+                guard let q = data["question"] as? [String: Any], let parsed = self.parseGenreChoice(q, key: "genre") else {
+                    throw VoiceApiError("AI 没有返回可用的短剧样式")
+                }
+                self.directorChoice = parsed
+                self.directorLastGenreOptions = parsed.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
+                self.setAgentMessage(assistantID, "已换一批短剧样式方向，请重新选择：")
+            case "bible":
+                try await self.requestBibleOptions(assistantID: assistantID, refresh: true)
+            case "outline":
+                try await self.requestOutlineOptions(assistantID: assistantID, refresh: true)
+            default:
+                break
+            }
         }
     }
 
