@@ -36,6 +36,9 @@ struct AgentMessage: Identifiable, Equatable {
     var role: String
     var content: String
     var streaming: Bool = false
+    var fileTitle: String? = nil
+    var fileMeta: String? = nil
+    var fileOpen: Bool = false
 }
 
 struct PickerOption: Identifiable {

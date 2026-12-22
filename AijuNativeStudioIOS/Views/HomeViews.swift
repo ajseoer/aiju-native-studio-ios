@@ -56,6 +56,12 @@ struct ConversationCardView: View {
                     ProgressView()
                         .progressViewStyle(.linear)
                         .tint(AijuTheme.primary)
+                    if !store.directorProgress.isEmpty {
+                        Text(store.directorProgress)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color(hex: "9E4D20"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -181,14 +187,51 @@ struct DirectorChoicePanelView: View {
     let choice: DirectorChoiceState
     private let badges = ["①", "②", "③", "④", "⑤"]
 
-    private var badgeText: (Int) -> String {
-        { idx in idx < badges.count ? badges[idx] : "\(idx + 1)." }
+    private func badgeText(_ idx: Int) -> String {
+        idx < badges.count ? badges[idx] : "\(idx + 1)."
     }
 
     var body: some View {
+        if choice.stage == "write_confirm" {
+            writeConfirmView
+        } else {
+            choiceView
+        }
+    }
+
+    private var writeConfirmView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(choice.title)
+                .font(.system(size: 14, weight: .heavy))
+                .foregroundColor(Color(hex: "2F231A"))
+            Text(choice.question)
+                .font(.system(size: 11.5))
+                .foregroundColor(Color(hex: "5A4636"))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                store.confirmWriteDirectorEpisode()
+            } label: {
+                Text("按大纲写第 1 集")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(AijuTheme.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var choiceView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(choice.stage)
+                Text(choice.stage.uppercased())
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundColor(Color(hex: "B4531B"))
                 Text(choice.title)
@@ -239,7 +282,7 @@ struct DirectorChoicePanelView: View {
                             }
                         } else {
                             ForEach(Array(opt.fields.enumerated()), id: \.offset) { _, f in
-                                if f.count >= 2 {
+                                if f.count >= 2 && f[0] != "方向名" {
                                     HStack(alignment: .top, spacing: 2) {
                                         Text("\(f[0])：")
                                             .font(.system(size: 11, weight: .bold))
@@ -264,21 +307,39 @@ struct DirectorChoicePanelView: View {
                 .buttonStyle(.plain)
             }
             if !choice.reason.isEmpty {
-                Text("推荐理由：\(choice.reason)")
+                Text("导演推荐理由：\(choice.reason)")
                     .font(.system(size: 10.5))
                     .foregroundColor(Color(hex: "7A5A42"))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Text("请选择一个方向后继续；不会自动替你选择。需要新方向可点「换一批」。")
+                .font(.system(size: 10.5))
+                .foregroundColor(Color(hex: "7A5A42"))
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 if choice.stage == "genre" {
                     miniButton("①+②混搭") { store.mixDirectorGenre() }
                     miniButton("你来定") { store.decideDirectorGenre() }
+                } else {
+                    Button {
+                        store.useRecommendedDirectorOption()
+                    } label: {
+                        Text("使用推荐项并继续")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(AijuTheme.primary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer()
                 miniButton("↻ 换一批") { store.refreshDirectorChoice() }
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(hex: "FFFDF9"))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -299,13 +360,80 @@ struct DirectorChoicePanelView: View {
     }
 }
 
+struct AgentFileBubbleView: View {
+    @EnvironmentObject var store: StudioStore
+    let message: AgentMessage
+    let title: String
+    @State private var expanded: Bool
+
+    init(message: AgentMessage, title: String) {
+        self.message = message
+        self.title = title
+        _expanded = State(initialValue: message.fileOpen)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(expanded ? "▾" : "▸")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(Color(hex: "9E4D20"))
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .heavy))
+                        .foregroundColor(Color(hex: "2F231A"))
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Text(message.fileMeta ?? "已更新")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color(hex: "7A5A42"))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                Text(message.content)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(hex: "2F231A"))
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("复制") {
+                        UIPasteboard.general.string = message.content
+                        store.showToast("已复制")
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color(hex: "5A4636"))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.85))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(hex: "704F32").opacity(0.22), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: "FFFDF9"))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "704F32").opacity(0.16), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 struct AgentBubbleView: View {
     @EnvironmentObject var store: StudioStore
     let message: AgentMessage
     var onEdit: (() -> Void)? = nil
 
     var body: some View {
-        if message.role == "user" {
+        if let title = message.fileTitle, !title.isEmpty {
+            AgentFileBubbleView(message: message, title: title)
+        } else if message.role == "user" {
             HStack {
                 Spacer(minLength: 36)
                 Text(message.content)

@@ -22,6 +22,7 @@ final class StudioStore: ObservableObject {
     @Published var agentMessages: [AgentMessage] = []
     @Published var isStreaming: Bool = false
     @Published var directorChoice: DirectorChoiceState?
+    @Published var directorProgress: String = ""
     private var directorIdea: String = ""
     private var directorStyle: String = PromptLibrary.defaultStyle
     private var directorTotal: Int = PromptLibrary.defaultTotalSeconds
@@ -1029,6 +1030,7 @@ final class StudioStore: ObservableObject {
         directorEpisode = 1
         directorLastGenreOptions = []
         directorChoice = nil
+        directorProgress = ""
     }
 
     func resetAgentConversation() {
@@ -1044,6 +1046,10 @@ final class StudioStore: ObservableObject {
             agentMessages[idx].content = content
             agentMessages[idx].streaming = streaming
         }
+    }
+
+    private func appendAgentFile(_ title: String, _ meta: String, _ content: String, open: Bool = false) {
+        agentMessages.append(AgentMessage(role: "assistant", content: content, fileTitle: title, fileMeta: meta, fileOpen: open))
     }
 
     private func directorStateJson() -> [String: Any] {
@@ -1100,6 +1106,28 @@ final class StudioStore: ObservableObject {
         return reply
     }
 
+    private func launchDirectorTask(progress: String, _ work: @escaping () async throws -> Void) {
+        streamTask?.cancel()
+        isStreaming = true
+        directorProgress = progress
+        streamTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                try await work()
+            } catch is CancellationError {
+                self.agentMessages.append(AgentMessage(role: "assistant", content: "已停止生成，可以调整想法后重新发送。"))
+                self.showToast("已停止生成")
+            } catch {
+                let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                self.agentMessages.append(AgentMessage(role: "assistant", content: "请求失败：\(msg)"))
+                self.showToast("Agent 请求失败")
+            }
+            self.isStreaming = false
+            self.directorProgress = ""
+            self.streamTask = nil
+        }
+    }
+
     func submitPrompt(prompt: String, style: String, totalSeconds: Int) {
         guard isLoggedIn else {
             showToast("游客模式：请先登录解锁完整功能")
@@ -1114,47 +1142,21 @@ final class StudioStore: ObservableObject {
         let styleName = style.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PromptLibrary.defaultStyle : style
         let total = PromptLibrary.durations.contains(totalSeconds) ? totalSeconds : PromptLibrary.defaultTotalSeconds
         ensureAgentGreeting()
+        if !directorOutline.isEmpty, directorChoice?.stage == "write_confirm",
+           clean.range(of: "^(按大纲)?写第?\\s*1\\s*集$|^写第1集$|^开始写第1集$", options: .regularExpression) != nil {
+            startDirectorEpisodeWrite(clean)
+            return
+        }
         resetDirectorState(idea: clean, style: styleName, total: total)
         agentMessages.append(AgentMessage(role: "user", content: clean))
-        agentMessages.append(AgentMessage(role: "assistant", content: "导演正在理解你的想法，准备生成 3 个短剧样式/故事方向…", streaming: true))
-        let assistantID = agentMessages.last!.id
-        isStreaming = true
-        streamTask = Task { [weak self] in
+        launchDirectorTask(progress: "导演正在理解你的想法，准备生成 3 个短剧样式/故事方向…") { [weak self] in
             guard let self = self else { return }
-            do {
-                let data = try await self.directorAgentRequest(clean)
-                try await self.handleDirectorAgentData(data, assistantID: assistantID)
-            } catch is CancellationError {
-                self.setAgentMessage(assistantID, "已停止生成，可以调整想法后重新发送。")
-                self.showToast("已停止生成")
-            } catch {
-                self.setAgentMessage(assistantID, "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
-                self.showToast("Agent 请求失败")
-            }
-            self.isStreaming = false
-            self.streamTask = nil
+            let data = try await self.directorAgentRequest(clean)
+            try await self.handleDirectorAgentData(data)
         }
     }
 
-    private func launchDirectorFollowup(assistantID: UUID, _ work: @escaping () async throws -> Void) {
-        isStreaming = true
-        streamTask = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                try await work()
-            } catch is CancellationError {
-                self.setAgentMessage(assistantID, "已停止生成，可以调整想法后重新发送。")
-                self.showToast("已停止生成")
-            } catch {
-                self.setAgentMessage(assistantID, "请求失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
-                self.showToast("Agent 请求失败")
-            }
-            self.isStreaming = false
-            self.streamTask = nil
-        }
-    }
-
-    private func handleDirectorAgentData(_ data: [String: Any], assistantID: UUID) async throws {
+    private func handleDirectorAgentData(_ data: [String: Any]) async throws {
         if let ans = data["answers"] as? [String: Any] {
             for (k, v) in ans {
                 let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1166,7 +1168,7 @@ final class StudioStore: ObservableObject {
             }
         }
         let reply = ((data["reply"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !reply.isEmpty { setAgentMessage(assistantID, reply) }
+        if !reply.isEmpty { agentMessages.append(AgentMessage(role: "assistant", content: reply)) }
         let action = (data["action"] as? String ?? "reply").trimmingCharacters(in: .whitespacesAndNewlines)
         switch action {
         case "ask":
@@ -1175,29 +1177,19 @@ final class StudioStore: ObservableObject {
             if let choice = parseGenreChoice(q, key: key) {
                 directorChoice = choice
                 directorLastGenreOptions = choice.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
-                if reply.isEmpty { setAgentMessage(assistantID, "请选择一个短剧样式/故事方向：") }
-            } else {
-                setAgentMessage(assistantID, reply.isEmpty ? "请继续回答导演的问题。" : reply)
+            } else if reply.isEmpty {
+                agentMessages.append(AgentMessage(role: "assistant", content: "请继续回答导演的问题。"))
             }
         case "generate_bible":
-            setAgentMessage(assistantID, reply.isEmpty ? "四个方向定了，我先写核心设定和项目守则。" : reply)
-            agentMessages.append(AgentMessage(role: "assistant", content: "正在生成 3 个核心设定选项…", streaming: true))
-            let nextID = agentMessages.last!.id
-            try await requestBibleOptions(assistantID: nextID, refresh: false)
+            try await requestBibleOptions(refresh: false)
         case "generate_outline":
-            setAgentMessage(assistantID, reply.isEmpty ? "设定好了，我来拟分集大纲。" : reply)
-            agentMessages.append(AgentMessage(role: "assistant", content: "正在生成 3 个分集大纲选项…", streaming: true))
-            let nextID = agentMessages.last!.id
-            try await requestOutlineOptions(assistantID: nextID, refresh: false)
+            try await requestOutlineOptions(refresh: false)
         case "write_episode":
             let ep = max(1, (data["episode"] as? Int) ?? 1)
-            setAgentMessage(assistantID, reply.isEmpty ? "开始写第 \(ep) 集。" : reply)
-            agentMessages.append(AgentMessage(role: "assistant", content: "正在写第 \(ep) 集…", streaming: true))
-            let nextID = agentMessages.last!.id
-            try await writeDirectorEpisode(assistantID: nextID, ep: ep)
+            try await writeDirectorEpisode(ep: ep)
         default:
             directorChoice = nil
-            if reply.isEmpty { setAgentMessage(assistantID, "收到。") }
+            if reply.isEmpty { agentMessages.append(AgentMessage(role: "assistant", content: "收到。")) }
         }
     }
 
@@ -1226,9 +1218,10 @@ final class StudioStore: ObservableObject {
         if opts.isEmpty { return nil }
         let recRaw = (q["recommended"] as? Int) ?? Int(String(describing: q["recommended"] ?? 0)) ?? 0
         let rec = max(0, min(opts.count - 1, recRaw))
+        let label = (q["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return DirectorChoiceState(
             stage: key,
-            title: (q["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (q["label"] as? String)! : (key == "genre" ? "生成样式" : key),
+            title: label.isEmpty ? (key == "genre" ? "生成样式" : key) : label,
             question: (q["question"] as? String) ?? "你想生成哪种样式的短剧？",
             options: opts,
             recommended: rec,
@@ -1266,9 +1259,10 @@ final class StudioStore: ObservableObject {
         var list: [DirectorChoiceOption] = []
         for (i, item) in arr.enumerated() {
             guard let o = item as? [String: Any] else { continue }
-            let title = ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "核心设定 \(i + 1)" : ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawTitle = ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.isEmpty ? "核心设定 \(i + 1)" : rawTitle
             var fields: [[String]] = []
-            for (label, key) in [("背景", "background"), ("记忆点", "memory_point"), ("调性", "tone")] {
+            for (label, key) in [("主角", "protagonist"), ("反派", "antagonist"), ("背景", "background"), ("记忆点", "memory_point"), ("调性", "tone")] {
                 let v = ((o[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !v.isEmpty { fields.append([label, v]) }
             }
@@ -1328,7 +1322,8 @@ final class StudioStore: ObservableObject {
                 let name = ((c["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let bits: [String] = [
                     ("role", "定位"), ("gender_age", "性别年龄"), ("identity", "身份"), ("appearance", "固定外貌"), ("outfit", "固定服装"), ("voice", "声音"), ("relationship", "关系")
-                ].compactMap { key, label in
+                ].compactMap { pair in
+                    let (key, label) = pair
                     let v = ((c[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     return v.isEmpty ? nil : "\(label)：\(v)"
                 }
@@ -1338,8 +1333,16 @@ final class StudioStore: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    private func rulesText() -> String {
+        guard let rules = directorBible?["rules"] as? [Any] else { return "（未返回守则）" }
+        let rs = rules.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if rs.isEmpty { return "（未返回守则）" }
+        return rs.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+    }
+
     private func buildBibleInstruction(refreshInfo: String = "") -> String {
-        let answerText = [("market", "市场"), ("audience", "受众"), ("lead", "主角人设"), ("genre", "题材类型")].compactMap { key, label -> String? in
+        let answerText = [("market", "市场"), ("audience", "受众"), ("lead", "主角人设"), ("genre", "题材类型")].compactMap { pair -> String? in
+            let (key, label) = pair
             let v = (directorAnswers[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return v.isEmpty ? nil : "\(label)：\(v)"
         }.joined(separator: "\n")
@@ -1392,20 +1395,22 @@ final class StudioStore: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    private func requestBibleOptions(assistantID: UUID, refresh: Bool) async throws {
-        let refreshInfo = refresh ? (directorChoice?.options.map { $0.title }.joined(separator: "；") ?? "") : ""
-        let reply = try await directorAssistantRequest(buildBibleInstruction(refreshInfo: String(refreshInfo.prefix(600))))
+    private func requestBibleOptions(refresh: Bool) async throws {
+        let refreshInfo = refresh ? (directorChoice?.options.map { o in
+            [o.title, (o.json?["protagonist"] as? String) ?? "", (o.json?["antagonist"] as? String) ?? ""].filter { !$0.isEmpty }.joined(separator: "：")
+        }.joined(separator: "；") ?? "") : ""
+        directorProgress = "正在生成 3 个核心设定选项…"
+        let reply = try await directorAssistantRequest(buildBibleInstruction(refreshInfo: String(refreshInfo.prefix(500))))
         guard let parsed = parseBibleOptions(reply) else { throw VoiceApiError("导演没有返回可用的核心设定选项") }
-        directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定", question: "请选择一个核心设定方向", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
-        setAgentMessage(assistantID, "已生成 \(parsed.options.count) 个核心设定选项，请选择一个方向：")
+        directorChoice = DirectorChoiceState(stage: "bible", title: "核心设定选项（3 选 1）", question: "请选择一个核心设定方向，选定后继续生成分集大纲选项。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
     }
 
-    private func requestOutlineOptions(assistantID: UUID, refresh: Bool) async throws {
+    private func requestOutlineOptions(refresh: Bool) async throws {
         let refreshInfo = refresh ? (directorChoice?.options.map { "\($0.title)：\(String($0.outline.prefix(80)))" }.joined(separator: "；") ?? "") : ""
+        directorProgress = "正在生成 3 个分集大纲选项…"
         let reply = try await directorAssistantRequest(buildOutlineInstruction(refreshInfo: String(refreshInfo.prefix(600))))
         guard let parsed = parseOutlineOptions(reply) else { throw VoiceApiError("导演没有返回可用的分集大纲选项") }
-        directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲", question: "请选择一个分集大纲方向", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
-        setAgentMessage(assistantID, "已生成 \(parsed.options.count) 个分集大纲选项，请选择一个方向：")
+        directorChoice = DirectorChoiceState(stage: "outline", title: "分集大纲选项（3 选 1）", question: "请选择一个分集大纲方向，选定后继续写第 1 集。", options: parsed.options, recommended: parsed.recommended, reason: parsed.reason)
     }
 
     private func directorCharacters(reply: String) -> [CharacterProfile] {
@@ -1424,10 +1429,10 @@ final class StudioStore: ObservableObject {
         return out.isEmpty ? ScriptAnalyzer.extractCharacters(reply) : out
     }
 
-    private func writeDirectorEpisode(assistantID: UUID, ep: Int) async throws {
+    private func writeDirectorEpisode(ep: Int) async throws {
         directorChoice = nil
+        directorProgress = "正在写第 \(ep) 集…"
         let reply = try await directorAssistantRequest(buildEpisodeInstruction())
-        setAgentMessage(assistantID, reply)
         let segments = ScriptAnalyzer.parseSegments(reply)
         let looksLikeScript = reply.contains("【第") || reply.contains("<d>") || segments.count >= 2
         if looksLikeScript && !segments.isEmpty {
@@ -1446,9 +1451,10 @@ final class StudioStore: ObservableObject {
                 saveProjects()
                 scheduleAutoGitRuleLoop(projectId: targetID)
             }
+            appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
             showToast("第 \(ep) 集已生成")
         } else {
-            showToast("Agent 已回复")
+            appendAgentFile("新剧定稿/第\(ep)集.md", "已生成", reply, open: true)
         }
     }
 
@@ -1459,12 +1465,10 @@ final class StudioStore: ObservableObject {
             .joined(separator: "；")
         let msg = "确认回答：\(parts)"
         agentMessages.append(AgentMessage(role: "user", content: msg))
-        agentMessages.append(AgentMessage(role: "assistant", content: "正在生成核心设定与项目守则…", streaming: true))
-        let assistantID = agentMessages.last!.id
-        launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+        launchDirectorTask(progress: "正在生成核心设定与项目守则…") { [weak self] in
             guard let self = self else { return }
             let data = try await self.directorAgentRequest(msg)
-            try await self.handleDirectorAgentData(data, assistantID: assistantID)
+            try await self.handleDirectorAgentData(data)
         }
     }
 
@@ -1478,6 +1482,24 @@ final class StudioStore: ObservableObject {
         sendDirectorConfirm()
     }
 
+    private func startDirectorEpisodeWrite(_ message: String) {
+        if isStreaming { return }
+        if directorOutline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        directorChoice = nil
+        agentMessages.append(AgentMessage(role: "user", content: message))
+        launchDirectorTask(progress: "正在写第 1 集…") { [weak self] in
+            guard let self = self else { return }
+            let data = try await self.directorAgentRequest(message)
+            try await self.handleDirectorAgentData(data)
+        }
+    }
+
+    func confirmWriteDirectorEpisode() {
+        if isStreaming { return }
+        if directorChoice?.stage != "write_confirm" { return }
+        startDirectorEpisodeWrite("写第1集")
+    }
+
     func chooseDirectorOption(_ index: Int) {
         guard !isStreaming, let choice = directorChoice, let opt = choice.options.first(where: { $0.index == index }) else { return }
         switch choice.stage {
@@ -1485,27 +1507,35 @@ final class StudioStore: ObservableObject {
             applyGenreAndContinue(opt.raw.isEmpty ? opt.title : opt.raw)
         case "bible":
             directorChoice = nil
-            directorBible = opt.json
-            agentMessages.append(AgentMessage(role: "user", content: "选择核心设定：\(opt.title)"))
-            agentMessages.append(AgentMessage(role: "assistant", content: "正在根据核心设定拟分集大纲…", streaming: true))
-            let assistantID = agentMessages.last!.id
-            launchDirectorFollowup(assistantID: assistantID) { [weak self] in
+            guard let bible = opt.json else { return }
+            directorBible = bible
+            appendAgentFile("项目守则.md", "已更新", rulesText())
+            appendAgentFile("03 核心设定/设定.md", "已生成", formatDirectorBible())
+            let protagonist = String(((bible["protagonist"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+            agentMessages.append(AgentMessage(role: "assistant", content: "已选择核心设定方向「\(opt.title)」" + (protagonist.isEmpty ? "" : "：\(protagonist)")))
+            launchDirectorTask(progress: "正在拟分集大纲选项…") { [weak self] in
                 guard let self = self else { return }
-                try await self.requestOutlineOptions(assistantID: assistantID, refresh: false)
+                let data = try await self.directorAgentRequest("核心设定和项目守则已生成，继续")
+                try await self.handleDirectorAgentData(data)
             }
         case "outline":
             directorChoice = nil
             directorOutline = opt.outline
-            agentMessages.append(AgentMessage(role: "user", content: "选择分集大纲：\(opt.title)"))
-            agentMessages.append(AgentMessage(role: "assistant", content: "正在按核心设定和大纲写第1集…", streaming: true))
-            let assistantID = agentMessages.last!.id
-            launchDirectorFollowup(assistantID: assistantID) { [weak self] in
-                guard let self = self else { return }
-                try await self.writeDirectorEpisode(assistantID: assistantID, ep: 1)
-            }
+            appendAgentFile("分集大纲.md", "已生成", opt.outline)
+            agentMessages.append(AgentMessage(role: "assistant", content: "已选择分集大纲方向「\(opt.title)」，接下来按这份大纲写第 1 集。"))
+            directorChoice = DirectorChoiceState(stage: "write_confirm", title: "分集大纲已生成", question: "已停在这里，不会自动写第 1 集；手动点按钮或在输入框发送「写第1集」开始。", options: [], recommended: 0, reason: "")
+        case "write_confirm":
+            confirmWriteDirectorEpisode()
         default:
             break
         }
+    }
+
+    func useRecommendedDirectorOption() {
+        guard let choice = directorChoice else { return }
+        let opt = choice.options.first(where: { $0.index == choice.recommended }) ?? choice.options.first
+        guard let picked = opt else { return }
+        chooseDirectorOption(picked.index)
     }
 
     func mixDirectorGenre() {
@@ -1524,12 +1554,10 @@ final class StudioStore: ObservableObject {
 
     func refreshDirectorChoice() {
         guard !isStreaming, let choice = directorChoice else { return }
-        agentMessages.append(AgentMessage(role: "assistant", content: "导演正在换一批选项…", streaming: true))
-        let assistantID = agentMessages.last!.id
-        launchDirectorFollowup(assistantID: assistantID) { [weak self] in
-            guard let self = self else { return }
-            switch choice.stage {
-            case "genre":
+        switch choice.stage {
+        case "genre":
+            launchDirectorTask(progress: "正在换一批短剧样式方向…") { [weak self] in
+                guard let self = self else { return }
                 let avoid = self.directorLastGenreOptions.joined(separator: "、")
                 let payload: [String: Any] = [
                     "task": "novel_chat",
@@ -1549,14 +1577,17 @@ final class StudioStore: ObservableObject {
                 }
                 self.directorChoice = parsed
                 self.directorLastGenreOptions = parsed.options.map { $0.raw.isEmpty ? $0.title : $0.raw }
-                self.setAgentMessage(assistantID, "已换一批短剧样式方向，请重新选择：")
-            case "bible":
-                try await self.requestBibleOptions(assistantID: assistantID, refresh: true)
-            case "outline":
-                try await self.requestOutlineOptions(assistantID: assistantID, refresh: true)
-            default:
-                break
             }
+        case "bible":
+            launchDirectorTask(progress: "正在换一批核心设定选项…") { [weak self] in
+                try await self?.requestBibleOptions(refresh: true)
+            }
+        case "outline":
+            launchDirectorTask(progress: "正在换一批分集大纲选项…") { [weak self] in
+                try await self?.requestOutlineOptions(refresh: true)
+            }
+        default:
+            break
         }
     }
 
