@@ -251,21 +251,58 @@ final class StudioStore: ObservableObject {
             for o in arr {
                 let id = rfStr(o, "id")
                 if id.isEmpty || id == DemoData.projectID { continue }
+                let dr = o["_director"] as? [String: Any]
+                var webScript = rfStr(o, "document")
+                if webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let dr = dr {
+                    if let eps = dr["episodes"] as? [[String: Any]] {
+                        var bestNo = 0
+                        for e in eps {
+                            let no = (e["no"] as? NSNumber)?.intValue ?? Int(String(describing: e["no"] ?? 0)) ?? 0
+                            let tx = rfStr(e, "text")
+                            if !tx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && no >= bestNo {
+                                bestNo = no
+                                webScript = tx
+                            }
+                        }
+                    }
+                    if webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { webScript = rfStr(dr, "script") }
+                }
+                let hasWebContent = !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (dr != nil && (
+                    !rfStr(dr, "idea").isEmpty || !rfStr(dr, "outline").isEmpty || !rfStr(dr, "script").isEmpty ||
+                    (dr?["bible"] as? [String: Any]) != nil || ((dr?["episodes"] as? [[String: Any]])?.isEmpty == false)
+                )) || ((o["scriptEpisodes"] as? [[String: Any]])?.isEmpty == false)
                 let hasApp = o.keys.contains("app_segments") || o.keys.contains("app_shots") || o.keys.contains("app_characters") || !rfStr(o, "app_video").isEmpty
-                if !hasApp { continue }
+                if !hasApp && !hasWebContent { continue }
                 let delAt = (del["drama:\(id)"] as? NSNumber)?.int64Value ?? 0
                 let updatedMs = (o["updated"] as? NSNumber)?.int64Value ?? 0
                 if delAt > 0 && delAt >= updatedMs { continue }
                 let name = rfStr(o, "name", "display_name")
                 let updatedDate = Date(timeIntervalSince1970: TimeInterval(updatedMs > 0 ? Double(updatedMs) / 1000.0 : Date().timeIntervalSince1970))
-                let segs: [ScriptSegment] = (o["app_segments"] as? [[String: Any]] ?? []).map { s in
+                var segs: [ScriptSegment] = (o["app_segments"] as? [[String: Any]] ?? []).map { s in
                     ScriptSegment(startSec: rfInt(s, "startSec", "start_sec"), endSec: rfInt(s, "endSec", "end_sec"), content: rfStr(s, "content"))
                 }
-                let chars: [CharacterProfile] = (o["app_characters"] as? [[String: Any]] ?? []).map { c in
+                var chars: [CharacterProfile] = (o["app_characters"] as? [[String: Any]] ?? []).map { c in
                     CharacterProfile(name: rfStr(c, "name"), persona: rfStr(c, "persona"), appearance: rfStr(c, "appearance"))
                 }
-                let shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
+                var shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
                     StoryboardShot(durationSec: rfInt(sh, "durationSec", "duration_sec"), sceneDescription: rfStr(sh, "sceneDescription"), visualDescription: rfStr(sh, "visualDescription"))
+                }
+                // 以网页端 Agent 产出的剧本为准：网页项目没有 app_* 字段时，用 document / _director 剧本生成原生可编辑内容。
+                if segs.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let parsed = ScriptAnalyzer.parseSegments(webScript)
+                    if !parsed.isEmpty {
+                        segs = parsed
+                    } else {
+                        let rawTotal = rfInt(o, "total", "total_seconds")
+                        let webTotal = rawTotal > 0 ? max(45, min(270, rawTotal)) : 135
+                        segs = [ScriptSegment(startSec: 0, endSec: webTotal, content: webScript)]
+                    }
+                }
+                if chars.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    chars = ScriptAnalyzer.extractCharacters(webScript)
+                }
+                if shots.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    shots = ScriptAnalyzer.buildStoryboard(webScript)
                 }
                 let video = rfStr(o, "app_video")
                 if !video.isEmpty { defaults.set(video, forKey: cloudVideoPrefix + id) }
