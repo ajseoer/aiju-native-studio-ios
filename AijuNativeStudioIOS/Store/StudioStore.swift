@@ -391,32 +391,18 @@ final class StudioStore: ObservableObject {
 
     func pollWebUpdate() async {
         let t = Int(Date().timeIntervalSince1970 * 1000)
-        let webVer = await fetchVersionText("https://ainiseo.com/api/version?t=\(t)", key: "version")
+        // 只检查 App 版本更新；不再显示网页端版本更新提示。
         let iosVer = await fetchVersionText("https://ainiseo.com/mj/files/ios-info.json?t=\(t)", key: "version")
-        if !webVer.isEmpty { latestWebVersion = webVer }
-        let key = "aiju_ios_last_web_version"
         let current = ((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var nextLabel = ""
         if !iosVer.isEmpty && isNewerVersion(iosVer, current) {
             nextLabel = "有更新 v\(iosVer)"
-        } else if !webVer.isEmpty {
-            let last = (defaults.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if last.isEmpty {
-                defaults.set(webVer, forKey: key)
-            } else if last != webVer {
-                nextLabel = "网页端有更新"
-            }
         }
-        if !webVer.isEmpty || !iosVer.isEmpty {
-            if updateLabel != nextLabel { updateLabel = nextLabel }
-        }
+        if updateLabel != nextLabel { updateLabel = nextLabel }
     }
 
     func acceptWebUpdate() {
-        if !latestWebVersion.isEmpty {
-            defaults.set(latestWebVersion, forKey: "aiju_ios_last_web_version")
-        }
         updateLabel = ""
     }
 
