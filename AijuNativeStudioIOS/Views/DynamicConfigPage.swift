@@ -42,6 +42,54 @@ private func sduiStringList(_ any: Any?) -> [String] {
     return []
 }
 
+private func sduiTransformDict(_ dict: [String: Any], parseKeys: Set<String>, arrayKeys: Set<String>, intKeys: Set<String>, floatKeys: Set<String>, boolKeys: Set<String>, centsKeys: Set<String>) -> [String: Any] {
+    var out: [String: Any] = [:]
+    for (k, v) in dict {
+        if let sub = v as? [String: Any] {
+            out[k] = sduiTransformDict(sub, parseKeys: parseKeys, arrayKeys: arrayKeys, intKeys: intKeys, floatKeys: floatKeys, boolKeys: boolKeys, centsKeys: centsKeys)
+        } else if let arr = v as? [Any] {
+            out[k] = arr.map { item -> Any in
+                if let sub = item as? [String: Any] {
+                    return sduiTransformDict(sub, parseKeys: parseKeys, arrayKeys: arrayKeys, intKeys: intKeys, floatKeys: floatKeys, boolKeys: boolKeys, centsKeys: centsKeys)
+                }
+                return item
+            }
+        } else if let s = v as? String {
+            if parseKeys.contains(k), let d = s.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: d) {
+                out[k] = obj
+            } else if arrayKeys.contains(k) {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let d = t.data(using: .utf8), let arr2 = try? JSONSerialization.jsonObject(with: d) as? [Any] {
+                    out[k] = arr2
+                } else {
+                    out[k] = t.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+            } else if intKeys.contains(k) {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                out[k] = Int(t) ?? Int(Double(t) ?? 0)
+            } else if floatKeys.contains(k) {
+                out[k] = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.0
+            } else if boolKeys.contains(k) {
+                let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                out[k] = (low == "true" || low == "1" || low == "yes")
+            } else if centsKeys.contains(k) {
+                out[k] = Int(((Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) * 100).rounded())
+            } else {
+                out[k] = s
+            }
+        } else if boolKeys.contains(k), let b = v as? Bool {
+            out[k] = b
+        } else if intKeys.contains(k), let n = v as? NSNumber {
+            out[k] = n.intValue
+        } else if floatKeys.contains(k), let n = v as? NSNumber {
+            out[k] = n.doubleValue
+        } else {
+            out[k] = v
+        }
+    }
+    return out
+}
+
 private func sduiStateFlatten(value: Any, prefix: String, into out: inout [String: String]) {
     if let o = value as? [String: Any] {
         for (k, v) in o {
@@ -266,23 +314,16 @@ final class SduiModel: ObservableObject {
         var body: [String: Any]? = nil
         if let tmpl = o[bodyKey] as? [String: Any] { body = resolveObject(tmpl) }
         else if allowStateFallback { body = stateBody(o) }
-        guard var out = body else { return nil }
-        for k in sduiStringList(o["parse_json_fields"]) {
-            if let s = out[k] as? String, let d = s.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: d) {
-                out[k] = obj
-            }
-        }
-        for k in sduiStringList(o["array_fields"]) {
-            if let s = out[k] as? String {
-                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let d = t.data(using: .utf8), let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] {
-                    out[k] = arr
-                } else {
-                    out[k] = t.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                }
-            }
-        }
-        return out
+        guard let out = body else { return nil }
+        return sduiTransformDict(
+            out,
+            parseKeys: Set(sduiStringList(o["parse_json_fields"])),
+            arrayKeys: Set(sduiStringList(o["array_fields"])),
+            intKeys: Set(sduiStringList(o["int_fields"])),
+            floatKeys: Set(sduiStringList(o["float_fields"])),
+            boolKeys: Set(sduiStringList(o["bool_fields"])),
+            centsKeys: Set(sduiStringList(o["yuan_to_cents_fields"]))
+        )
     }
 
     func applyApiResult(_ prefix: String, _ res: [String: Any]) {
@@ -441,7 +482,7 @@ final class SduiModel: ObservableObject {
             guard !kind.isEmpty else { return }
             var job: [String: Any] = [:]
             if let tmpl = o["job"] as? [String: Any] { job = resolveObject(tmpl) }
-            let saved = await rfSaveQuickJob(api: api, kind: kind, job: job)
+            let saved = await rfSaveQuickJob(api, kind: kind, job: job)
             let okMsg = interpolate(sduiStr(o, "success_message", "已保存到项目管理")).trimmingCharacters(in: .whitespacesAndNewlines)
             showToast(saved ? (okMsg.isEmpty ? "已保存到项目管理" : okMsg) : "云端保存失败")
         case "save_cloud_array":
@@ -449,7 +490,7 @@ final class SduiModel: ObservableObject {
             guard !key.isEmpty else { return }
             var item: [String: Any] = [:]
             if let tmpl = o["item"] as? [String: Any] { item = resolveObject(tmpl) }
-            let saved = await rfSaveCloudArray(api: api, key: key, item: item, maxCount: max(1, sduiInt(o, "max_count", 50)))
+            let saved = await rfSaveCloudArray(api, key: key, item: item, maxCount: max(1, sduiInt(o, "max_count", 50)))
             let okMsg = interpolate(sduiStr(o, "success_message", "已保存")).trimmingCharacters(in: .whitespacesAndNewlines)
             showToast(saved ? (okMsg.isEmpty ? "已保存" : okMsg) : "云端保存失败")
         default:
@@ -463,22 +504,76 @@ struct DynamicConfigPage: View {
     @ObservedObject var uiConfig = AppUiConfigStore.shared
     let pageKey: String
     let onBack: () -> Void
+    let onHome: () -> Void
+    let onNewProject: () -> Void
+    let onOpenTab: (Int) -> Void
     let onNavigate: (String) -> Void
     let onShowLogin: () -> Void
     @StateObject private var model = SduiModel()
 
     private var page: [String: Any]? { uiConfig.page(pageKey) }
 
+    private var backAction: () -> Void {
+        if let dest = page?["back_to"] as? String, !dest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return { onNavigate(dest) }
+        }
+        return onBack
+    }
+
+    @ViewBuilder
+    private func nativeWorkflowView(_ key: String) -> some View {
+        switch key {
+        case "项目管理":
+            ProjectsFeatureView(onBack: backAction, onNewProject: onNewProject, onProjectSelected: onHome)
+        case "AI翻唱工坊":
+            VoiceFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "商家带货视频":
+            RealMerchantFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin, onOpenTab: onOpenTab)
+        case "动作复刻":
+            RealMotionCloneFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "AI直播工坊":
+            RealLiveFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "AI视频工坊":
+            VideoStudioFeatureView(onBack: backAction, onOpenTab: onOpenTab, onOpenFeature: onNavigate)
+        case "图生视频":
+            RealI2vFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "数字人口播":
+            RealDigitalHumanFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "画质修复":
+            VideoRepairFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "智能剪辑":
+            RealSmartEditFeatureView(onBack: backAction, onNewProject: onNewProject, onShowLogin: onShowLogin)
+        case "会员充值":
+            MemberFeatureView(onBack: backAction, onShowLogin: onShowLogin)
+        case "会员管理":
+            RealMemberAdminFeatureView(onBack: backAction, onOpenRecharge: { onNavigate("会员充值") }, onShowLogin: onShowLogin)
+        case "APP广告", "APP广告代码管理":
+            RealAppAdsFeatureView(onBack: backAction, onShowLogin: onShowLogin)
+        case "开户代理":
+            RealAgentFeatureView(onBack: backAction, onShowLogin: onShowLogin)
+        case "API模型配置":
+            AdminModelsFeatureView(onBack: backAction)
+        default:
+            EmptyHintView(text: "暂未找到该功能页面。")
+                .padding(12)
+        }
+    }
+
     var body: some View {
         let p = page
+        if let nativeKey = p?["native_workflow"] as? String, !nativeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            nativeWorkflowView(nativeKey)
+        } else {
         let rawTitle = p.map { sduiStr($0, "title") } ?? ""
         let title = model.interpolate(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
         let rawSub = p.map { sduiStr($0, "subtitle") } ?? ""
         let subtitle = model.interpolate(rawSub).trimmingCharacters(in: .whitespacesAndNewlines)
+        let requiresAdmin = p.map { sduiBool($0, "requires_admin", false) } ?? false
+        let requiresLogin = (p.map { sduiBool($0, "requires_login", false) } ?? false) || requiresAdmin
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Button("← 返回") { onBack() }
+                    Button("← 返回") { backAction() }
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(AijuTheme.text)
                     Text(title.isEmpty ? pageKey : title)
@@ -500,6 +595,36 @@ struct DynamicConfigPage: View {
                             Text("该页面尚未配置，请在网页端配置中心配置页面「\(pageKey)」。")
                                 .font(.system(size: 13))
                                 .foregroundColor(AijuTheme.text)
+                        } else if requiresAdmin && !store.isAdmin {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(store.isLoggedIn ? "需要管理员权限" : "请先登录管理员账号").font(.system(size: 14, weight: .bold)).foregroundColor(AijuTheme.text)
+                                Text(store.isLoggedIn ? "当前账号不是管理员，无法查看该页面。" : "登录后即可查看和管理该页面。").font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
+                                if !store.isLoggedIn {
+                                    Button("登录") { onShowLogin() }
+                                        .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                        .background(Color(hex: "E85D2A")).clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        } else if requiresLogin && !store.isLoggedIn {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("请先登录后使用").font(.system(size: 14, weight: .bold)).foregroundColor(AijuTheme.text)
+                                Text("游客模式：登录后即可同步账号数据并保存项目。").font(.system(size: 12)).foregroundColor(AijuTheme.textSecondary)
+                                Button("登录") { onShowLogin() }
+                                    .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                    .background(Color(hex: "E85D2A")).clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .buttonStyle(.plain)
+                            }
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         } else {
                             if !subtitle.isEmpty {
                                 Text(subtitle)
@@ -531,11 +656,16 @@ struct DynamicConfigPage: View {
             model.onNavigate = onNavigate
             model.onShowLogin = onShowLogin
         }
-        .task(id: "\(pageKey)-\(sduiAnyString(uiConfig.config["version"]))-\(model.reloadToken)") {
+        .task(id: "\(pageKey)-\(sduiAnyString(uiConfig.config["version"]))-\(model.reloadToken)-\(store.isLoggedIn ? "1" : "0")-\(store.isAdmin ? "1" : "0")") {
             if let p = page {
+                if (p["native_workflow"] as? String)?.isEmpty == false { return }
+                let needAdmin = sduiBool(p, "requires_admin", false)
+                let needLogin = sduiBool(p, "requires_login", false) || needAdmin
+                if (needAdmin && !store.isAdmin) || (needLogin && !store.isLoggedIn) { return }
                 let actions = sduiObjects(p["init"])
                 if !actions.isEmpty { await model.runInitial(actions) }
             }
+        }
         }
     }
 }
@@ -815,6 +945,12 @@ private struct SduiInputView: View {
                     .disabled(!sduiBool(node, "enabled", true))
             }
         }
+        .onAppear {
+            let bind = sduiBindKey(node)
+            if !bind.isEmpty && model.state[bind] == nil {
+                model.setValue(bind, sduiStr(node, "value", sduiStr(node, "default")))
+            }
+        }
     }
 }
 
@@ -845,6 +981,10 @@ private struct SduiSelectView: View {
                 let s = model.interpolate("\(item)").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !s.isEmpty { out.append((s, s)) }
             }
+        }
+        let blankLabel = model.interpolate(sduiStr(node, "blank_label")).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !blankLabel.isEmpty && !out.contains(where: { $0.0.isEmpty }) {
+            out.insert(("", blankLabel), at: 0)
         }
         return out
     }
@@ -892,6 +1032,10 @@ private struct SduiSelectView: View {
                 let v = model.interpolate(rawV).trimmingCharacters(in: .whitespacesAndNewlines)
                 let l = model.interpolate(rawL).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !v.isEmpty || !l.isEmpty { out.append((v.isEmpty ? l : v, l.isEmpty ? v : l)) }
+            }
+            let blankLabel = model.interpolate(sduiStr(node, "blank_label")).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !blankLabel.isEmpty && !out.contains(where: { $0.0.isEmpty }) {
+                out.insert(("", blankLabel), at: 0)
             }
             if !out.isEmpty { remoteOptions = out }
             ensureSelection(out.isEmpty ? staticOptions : out)
@@ -969,6 +1113,12 @@ private struct SduiToggleView: View {
         .background(Color.white)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .onAppear {
+            let bind = sduiBindKey(node)
+            if !bind.isEmpty && model.state[bind] == nil {
+                model.setValue(bind, sduiStr(node, "value", sduiStr(node, "default", "false")))
+            }
+        }
     }
 }
 
@@ -1456,6 +1606,8 @@ private struct SduiUploadView: View {
         if !urlBind.isEmpty { model.setValue(urlBind, urls.first ?? "") }
         if !listBind.isEmpty { model.setValue(listBind, sduiJsonString(urls)) }
         if !namesBind.isEmpty { model.setValue(namesBind, sduiJsonString(names)) }
+        let textBind = sduiStr(node, "text_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !textBind.isEmpty { model.setValue(textBind, urls.joined(separator: "\n")) }
         model.reloadToken += 1
     }
 
@@ -1479,6 +1631,11 @@ private struct SduiUploadView: View {
             }
         }
         applyState()
+    }
+
+    private func runUploadedActions() async {
+        let actions = sduiObjects(node["on_uploaded"])
+        if !actions.isEmpty { await model.runInitial(actions) }
     }
 
     private func requireLogin() -> Bool {
@@ -1510,6 +1667,7 @@ private struct SduiUploadView: View {
                 let name = "\(prefix)_\(Int(Date().timeIntervalSince1970 * 1000))_\(idx).\(ext)"
                 let up = try await uploadItem(data: data, name: name, mime: mime)
                 finishUpload(up)
+                await runUploadedActions()
             } catch {
                 errorText = "上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
                 model.showToast(errorText)
@@ -1540,6 +1698,7 @@ private struct SduiUploadView: View {
                     let mime = UTType(filenameExtension: fileUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                     let up = try await uploadItem(data: data, name: name, mime: mime)
                     finishUpload(up)
+                    await runUploadedActions()
                     model.showToast("已上传：\(up.name)")
                 } catch {
                     errorText = "上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
@@ -1556,6 +1715,8 @@ private struct SduiUploadView: View {
         if !urlBind.isEmpty { model.setValue(urlBind, "") }
         if !listBind.isEmpty { model.setValue(listBind, "[]") }
         if !namesBind.isEmpty { model.setValue(namesBind, "[]") }
+        let textBind = sduiStr(node, "text_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !textBind.isEmpty { model.setValue(textBind, "") }
         model.reloadToken += 1
     }
 
