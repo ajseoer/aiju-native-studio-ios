@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+import AVKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 private func sduiStr(_ o: [String: Any], _ key: String, _ def: String = "") -> String {
     if let s = o[key] as? String { return s }
@@ -30,12 +33,90 @@ private func sduiObjects(_ any: Any?) -> [[String: Any]] {
     return []
 }
 
+private func sduiStringList(_ any: Any?) -> [String] {
+    if let arr = any as? [String] { return arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+    if let arr = any as? [Any] { return arr.map { "\($0)".trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+    if let s = any as? String {
+        return s.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+    return []
+}
+
+private func sduiStateFlatten(value: Any, prefix: String, into out: inout [String: String]) {
+    if let o = value as? [String: Any] {
+        for (k, v) in o {
+            let path = prefix.isEmpty ? k : prefix + "." + k
+            if let s = v as? String { out[path] = s }
+            else if let b = v as? Bool { out[path] = b ? "true" : "false" }
+            else if let n = v as? NSNumber { out[path] = n.stringValue }
+            else if let d = v as? [String: Any] {
+                out[path] = sduiJsonString(d)
+                sduiStateFlatten(value: d, prefix: path, into: &out)
+            } else if let a = v as? [Any] {
+                out[path] = sduiJsonString(a)
+                sduiStateFlatten(value: a, prefix: path, into: &out)
+            }
+        }
+    } else if let arr = value as? [Any] {
+        for (i, v) in arr.enumerated() {
+            let path = "\(prefix).\(i)"
+            if let s = v as? String { out[path] = s }
+            else if let b = v as? Bool { out[path] = b ? "true" : "false" }
+            else if let n = v as? NSNumber { out[path] = n.stringValue }
+            else if let d = v as? [String: Any] {
+                out[path] = sduiJsonString(d)
+                sduiStateFlatten(value: d, prefix: path, into: &out)
+            } else if let a = v as? [Any] {
+                out[path] = sduiJsonString(a)
+                sduiStateFlatten(value: a, prefix: path, into: &out)
+            }
+        }
+    }
+}
+
 private func sduiBindKey(_ o: [String: Any]) -> String {
     let b = sduiStr(o, "bind").trimmingCharacters(in: .whitespacesAndNewlines)
     if !b.isEmpty { return b }
     let i = sduiStr(o, "id").trimmingCharacters(in: .whitespacesAndNewlines)
     if !i.isEmpty { return i }
     return sduiStr(o, "key").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func sduiValueAtPath(_ root: Any, _ path: String) -> Any? {
+    let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return root }
+    var cur: Any? = root
+    for seg in clean.split(separator: ".") {
+        if let o = cur as? [String: Any] {
+            cur = o[String(seg)]
+        } else if let a = cur as? [Any], let idx = Int(seg), idx >= 0, idx < a.count {
+            cur = a[idx]
+        } else if let s = cur as? String, let d = s.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) {
+            if let od = o as? [String: Any] { cur = od[String(seg)] }
+            else { cur = nil }
+        } else {
+            return nil
+        }
+        if cur == nil { return nil }
+    }
+    return cur
+}
+
+private func sduiAnyString(_ v: Any?) -> String {
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    if let b = v as? Bool { return b ? "true" : "false" }
+    if let d = v as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: d), let s = String(data: data, encoding: .utf8) { return s }
+    if let a = v as? [Any], let data = try? JSONSerialization.data(withJSONObject: a), let s = String(data: data, encoding: .utf8) { return s }
+    return ""
+}
+
+private func sduiStateLookup(_ key: String, state: [String: String]) -> String {
+    if let v = state[key] { return v }
+    let parts = key.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+    guard parts.count == 2, let raw = state[parts[0]], let d = raw.data(using: .utf8) else { return "" }
+    guard let obj = try? JSONSerialization.jsonObject(with: d) else { return "" }
+    return sduiAnyString(sduiValueAtPath(obj, parts[1]))
 }
 
 private func sduiInterpolate(_ raw: String, state: [String: String]) -> String {
@@ -46,7 +127,7 @@ private func sduiInterpolate(_ raw: String, state: [String: String]) -> String {
     var out = raw
     for m in matches.reversed() {
         let key = ns.substring(with: m.range(at: 1))
-        let val = state[key] ?? ""
+        let val = sduiStateLookup(key, state: state)
         if let r = Range(m.range, in: out) { out.replaceSubrange(r, with: val) }
     }
     return out
@@ -153,6 +234,7 @@ private func sduiCardStyle<V: View>(_ view: V) -> some View {
 final class SduiModel: ObservableObject {
     @Published var state: [String: String] = [:]
     @Published var toast: String? = nil
+    @Published var reloadToken: Int = 0
     let api = AijuVoiceApi.shared
     var onBack: (() -> Void)?
     var onNavigate: ((String) -> Void)?
@@ -178,6 +260,73 @@ final class SduiModel: ObservableObject {
         let st = overrideState ?? state
         let tmp = sduiInterpolateDict(o, state: st)
         return tmp
+    }
+
+    func resolveBody(_ o: [String: Any], bodyKey: String = "body", allowStateFallback: Bool = true) -> [String: Any]? {
+        var body: [String: Any]? = nil
+        if let tmpl = o[bodyKey] as? [String: Any] { body = resolveObject(tmpl) }
+        else if allowStateFallback { body = stateBody(o) }
+        guard var out = body else { return nil }
+        for k in sduiStringList(o["parse_json_fields"]) {
+            if let s = out[k] as? String, let d = s.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: d) {
+                out[k] = obj
+            }
+        }
+        for k in sduiStringList(o["array_fields"]) {
+            if let s = out[k] as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let d = t.data(using: .utf8), let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] {
+                    out[k] = arr
+                } else {
+                    out[k] = t.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+            }
+        }
+        return out
+    }
+
+    func applyApiResult(_ prefix: String, _ res: [String: Any]) {
+        let key = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty { return }
+        setValue(key, sduiJsonString(res))
+        flattenState(prefix: key, value: res)
+    }
+
+    private func flattenState(prefix: String, value: Any) {
+        if let o = value as? [String: Any] {
+            for (k, v) in o {
+                let path = prefix.isEmpty ? k : prefix + "." + k
+                if let s = v as? String { state[path] = s }
+                else if let b = v as? Bool { state[path] = b ? "true" : "false" }
+                else if let n = v as? NSNumber { state[path] = n.stringValue }
+                else if let d = v as? [String: Any] {
+                    state[path] = sduiJsonString(d)
+                    flattenState(prefix: path, value: d)
+                } else if let a = v as? [Any] {
+                    state[path] = sduiJsonString(a)
+                    flattenState(prefix: path, value: a)
+                }
+            }
+        } else if let arr = value as? [Any] {
+            state[prefix] = sduiJsonString(arr)
+            for (i, v) in arr.enumerated() {
+                let path = "\(prefix).\(i)"
+                if let s = v as? String { state[path] = s }
+                else if let b = v as? Bool { state[path] = b ? "true" : "false" }
+                else if let n = v as? NSNumber { state[path] = n.stringValue }
+                else if let d = v as? [String: Any] {
+                    state[path] = sduiJsonString(d)
+                    flattenState(prefix: path, value: d)
+                } else if let a = v as? [Any] {
+                    state[path] = sduiJsonString(a)
+                    flattenState(prefix: path, value: a)
+                }
+            }
+        }
+    }
+
+    func runInitial(_ actions: [[String: Any]]) async {
+        for action in actions { await runAction(action) }
     }
 
     private func sduiInterpolateDict(_ o: [String: Any], state st: [String: String]) -> [String: Any] {
@@ -243,6 +392,9 @@ final class SduiModel: ObservableObject {
         case "refresh_config":
             AppUiConfigStore.shared.refreshNow()
             showToast("已请求最新配置")
+        case "reload", "refresh":
+            reloadToken += 1
+            if !message.isEmpty { showToast(message) }
         case "set", "set_state":
             let k = sduiBindKey(o)
             let v = interpolate(sduiStr(o, "value", sduiStr(o, "text")))
@@ -255,15 +407,12 @@ final class SduiModel: ObservableObject {
                 if action == "api_get" { method = "GET" }
                 else if action == "api_post" { method = "POST" }
                 else { method = sduiStr(o, "method", "GET").uppercased() }
-                var body: [String: Any]? = nil
-                if method != "GET" && method != "HEAD" {
-                    if let tmpl = o["body"] as? [String: Any] { body = resolveObject(tmpl) }
-                    else { body = stateBody(o) }
-                }
+                let body = (method == "GET" || method == "HEAD") ? nil : resolveBody(o)
                 do {
                     let res = try await api.sduiRequest(path, method: method, body: body)
                     let rb = sduiStr(o, "result_bind").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !rb.isEmpty { setValue(rb, sduiJsonString(res)) }
+                    if !rb.isEmpty { applyApiResult(rb, res) }
+                    if sduiBool(o, "refresh", false) || sduiBool(o, "reload", false) { reloadToken += 1 }
                     let msg = interpolate(sduiStr(o, "success_message", "请求成功")).trimmingCharacters(in: .whitespacesAndNewlines)
                     showToast(msg.isEmpty ? "请求成功" : msg)
                 } catch {
@@ -271,6 +420,38 @@ final class SduiModel: ObservableObject {
                     showToast("请求失败：\(m)")
                 }
             }
+        case "batch", "sequence":
+            for sub in sduiObjects(o["actions"]) { await runAction(sub) }
+        case "promo_wait":
+            guard let payload = o["payload"] as? [String: Any] else { showToast("未配置 AI 任务参数"); return }
+            do {
+                let resolved = resolveObject(payload)
+                let result = try await api.promoWait(payload: resolved)
+                let rb = sduiStr(o, "result_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rb.isEmpty { applyApiResult(rb, result) }
+                if sduiBool(o, "refresh", false) || sduiBool(o, "reload", false) { reloadToken += 1 }
+                let msg = interpolate(sduiStr(o, "success_message", "AI 处理完成")).trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast(msg.isEmpty ? "AI 处理完成" : msg)
+            } catch {
+                let m = (error as? VoiceApiError)?.message ?? error.localizedDescription
+                showToast("处理失败：\(m)")
+            }
+        case "save_quick_job":
+            let kind = interpolate(sduiStr(o, "kind")).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !kind.isEmpty else { return }
+            var job: [String: Any] = [:]
+            if let tmpl = o["job"] as? [String: Any] { job = resolveObject(tmpl) }
+            let saved = await rfSaveQuickJob(api: api, kind: kind, job: job)
+            let okMsg = interpolate(sduiStr(o, "success_message", "已保存到项目管理")).trimmingCharacters(in: .whitespacesAndNewlines)
+            showToast(saved ? (okMsg.isEmpty ? "已保存到项目管理" : okMsg) : "云端保存失败")
+        case "save_cloud_array":
+            let key = interpolate(sduiStr(o, "key")).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { return }
+            var item: [String: Any] = [:]
+            if let tmpl = o["item"] as? [String: Any] { item = resolveObject(tmpl) }
+            let saved = await rfSaveCloudArray(api: api, key: key, item: item, maxCount: max(1, sduiInt(o, "max_count", 50)))
+            let okMsg = interpolate(sduiStr(o, "success_message", "已保存")).trimmingCharacters(in: .whitespacesAndNewlines)
+            showToast(saved ? (okMsg.isEmpty ? "已保存" : okMsg) : "云端保存失败")
         default:
             if !message.isEmpty { showToast(message) }
         }
@@ -349,6 +530,12 @@ struct DynamicConfigPage: View {
             model.onBack = onBack
             model.onNavigate = onNavigate
             model.onShowLogin = onShowLogin
+        }
+        .task(id: "\(pageKey)-\(sduiAnyString(uiConfig.config["version"]))-\(model.reloadToken)") {
+            if let p = page {
+                let actions = sduiObjects(p["init"])
+                if !actions.isEmpty { await model.runInitial(actions) }
+            }
         }
     }
 }
@@ -430,6 +617,14 @@ private struct SduiNodeView: View {
             SduiPagedListView(node: node, model: model)
         case "form":
             SduiFormView(node: node, model: model)
+        case "upload", "file_upload", "media_picker", "image_upload", "video_upload", "audio_upload":
+            SduiUploadView(node: node, model: model)
+        case "video", "video_player", "media_video":
+            SduiVideoPlayerView(node: node, model: model)
+        case "audio", "audio_player", "media_audio":
+            SduiAudioPlayerView(node: node, model: model)
+        case "async_job", "job_runner", "poll_job":
+            SduiAsyncJobView(node: node, model: model)
         default:
             SduiTextView(node: node, model: model)
         }
@@ -627,6 +822,8 @@ private struct SduiSelectView: View {
     let node: [String: Any]
     @ObservedObject var model: SduiModel
     @State private var localValue: String
+    @State private var remoteOptions: [(String, String)] = []
+    @State private var optionsLoading = false
 
     init(node: [String: Any], model: SduiModel) {
         self.node = node
@@ -634,33 +831,92 @@ private struct SduiSelectView: View {
         _localValue = State(initialValue: sduiStr(node, "value", sduiStr(node, "default")))
     }
 
-    private var options: [(String, String)] {
+    private var staticOptions: [(String, String)] {
         let arr = (node["options"] as? [Any]) ?? []
         var out: [(String, String)] = []
         for item in arr {
             if let o = item as? [String: Any] {
-                let v = sduiStr(o, "value", sduiStr(o, "label", sduiStr(o, "title"))).trimmingCharacters(in: .whitespacesAndNewlines)
-                let l = sduiStr(o, "label", sduiStr(o, "title", v)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawV = sduiStr(o, "value", sduiStr(o, "label", sduiStr(o, "title")))
+                let rawL = sduiStr(o, "label", sduiStr(o, "title", rawV))
+                let v = model.interpolate(rawV).trimmingCharacters(in: .whitespacesAndNewlines)
+                let l = model.interpolate(rawL).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !v.isEmpty || !l.isEmpty { out.append((v.isEmpty ? l : v, l.isEmpty ? v : l)) }
             } else {
-                let s = "\(item)".trimmingCharacters(in: .whitespacesAndNewlines)
+                let s = model.interpolate("\(item)").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !s.isEmpty { out.append((s, s)) }
             }
         }
         return out
     }
 
+    private var optionsApi: String {
+        model.interpolate(sduiStr(node, "options_api", sduiStr(node, "options_url"))).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func ensureSelection(_ opts: [(String, String)]) {
+        guard !opts.isEmpty else { return }
+        let bind = sduiBindKey(node)
+        let configured = model.interpolate(sduiStr(node, "value", sduiStr(node, "default"))).trimmingCharacters(in: .whitespacesAndNewlines)
+        if bind.isEmpty {
+            if localValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { localValue = configured.isEmpty ? (opts.first?.0 ?? "") : configured }
+        } else {
+            let cur = model.state[bind] ?? ""
+            if cur.isEmpty {
+                let pick = configured.isEmpty ? (opts.first?.0 ?? "") : configured
+                if !pick.isEmpty { model.setValue(bind, pick) }
+            }
+        }
+    }
+
+    private func loadOptions() async {
+        let path = optionsApi
+        if path.isEmpty {
+            ensureSelection(staticOptions)
+            return
+        }
+        optionsLoading = true
+        defer { optionsLoading = false }
+        do {
+            let method = sduiStr(node, "options_method", "GET").uppercased()
+            let res = try await model.api.sduiRequest(path, method: method, body: nil)
+            let dataPath = sduiStr(node, "options_path")
+            var arr: [[String: Any]] = []
+            if !dataPath.isEmpty, let v = sduiValueAtPath(res, dataPath) { arr = sduiObjects(v) }
+            if arr.isEmpty { arr = sduiExtractArray(res, dataPath: dataPath) }
+            let vk = sduiStr(node, "option_value", "name")
+            let lk = sduiStr(node, "option_label", "label")
+            var out: [(String, String)] = []
+            for o in arr {
+                let rawV = sduiStr(o, vk, sduiStr(o, "value", sduiStr(o, "name", sduiStr(o, "code", ""))))
+                let rawL = sduiStr(o, lk, sduiStr(o, "label", sduiStr(o, "name", rawV)))
+                let v = model.interpolate(rawV).trimmingCharacters(in: .whitespacesAndNewlines)
+                let l = model.interpolate(rawL).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty || !l.isEmpty { out.append((v.isEmpty ? l : v, l.isEmpty ? v : l)) }
+            }
+            if !out.isEmpty { remoteOptions = out }
+            ensureSelection(out.isEmpty ? staticOptions : out)
+        } catch {
+            ensureSelection(staticOptions)
+        }
+    }
+
     var body: some View {
         let bind = sduiBindKey(node)
-        let opts = options
-        let def = sduiStr(node, "value", sduiStr(node, "default")).isEmpty ? (opts.first?.0 ?? "") : sduiStr(node, "value", sduiStr(node, "default"))
+        let opts = remoteOptions.isEmpty ? staticOptions : remoteOptions
+        let def = sduiStr(node, "value", sduiStr(node, "default")).isEmpty ? (opts.first?.0 ?? "") : model.interpolate(sduiStr(node, "value", sduiStr(node, "default")))
         let cur = bind.isEmpty ? localValue : (model.state[bind] ?? def)
         let label = model.interpolate(sduiStr(node, "label", sduiStr(node, "title"))).trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 4) {
             if !label.isEmpty {
-                Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(Color(hex: "5F574B"))
+                HStack(spacing: 6) {
+                    Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(Color(hex: "5F574B"))
+                    if optionsLoading { ProgressView().scaleEffect(0.55) }
+                }
             }
             Menu {
+                if opts.isEmpty {
+                    Button(optionsLoading ? "加载中…" : "暂无可选项") {}
+                }
                 ForEach(Array(opts.enumerated()), id: \.offset) { _, pair in
                     Button(pair.1) {
                         if bind.isEmpty { localValue = pair.0 } else { model.setValue(bind, pair.0) }
@@ -668,7 +924,7 @@ private struct SduiSelectView: View {
                 }
             } label: {
                 HStack {
-                    Text(opts.first(where: { $0.0 == cur })?.1 ?? cur).font(.system(size: 13)).foregroundColor(AijuTheme.text).lineLimit(1)
+                    Text(opts.first(where: { $0.0 == cur })?.1 ?? (cur.isEmpty ? "请选择" : cur)).font(.system(size: 13)).foregroundColor(AijuTheme.text).lineLimit(1)
                     Spacer()
                     Image(systemName: "chevron.down").font(.system(size: 11)).foregroundColor(AijuTheme.textSecondary)
                 }
@@ -677,7 +933,9 @@ private struct SduiSelectView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "D9CABC"), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
+            .disabled(!sduiBool(node, "enabled", true))
         }
+        .task(id: "\(optionsApi)|\(model.reloadToken)") { await loadOptions() }
     }
 }
 
@@ -920,10 +1178,7 @@ private struct SduiPagedListView: View {
 
     private func itemState(_ item: [String: Any]) -> [String: String] {
         var st = model.state
-        for (k, v) in item {
-            if let s = v as? String { st[k] = s }
-            else if let n = v as? NSNumber { st[k] = n.stringValue }
-        }
+        sduiStateFlatten(value: item, prefix: "", into: &st)
         if (st["title"] ?? "").isEmpty { st["title"] = sduiStr(item, "title", sduiStr(item, "name", sduiStr(item, "label"))) }
         if (st["subtitle"] ?? "").isEmpty { st["subtitle"] = sduiStr(item, "subtitle", sduiStr(item, "desc", sduiStr(item, "description"))) }
         return st
@@ -981,11 +1236,33 @@ private struct SduiPagedListView: View {
                     let itemTitle = sduiInterpolate(titleTpl, state: st).trimmingCharacters(in: .whitespacesAndNewlines)
                     let itemSub = sduiInterpolate(subTpl, state: st).trimmingCharacters(in: .whitespacesAndNewlines)
                     let actionObj = sduiResolveItemAction(node: node, item: item, state: st, model: model)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(itemTitle.isEmpty ? "第 \(start + idx + 1) 项" : itemTitle)
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(AijuTheme.text)
-                        if !itemSub.isEmpty {
-                            Text(itemSub).font(.system(size: 11.5)).foregroundColor(Color(hex: "7A6A5B"))
+                    let actionButtons = sduiObjects(node["item_actions"])
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(itemTitle.isEmpty ? "第 \(start + idx + 1) 项" : itemTitle)
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(AijuTheme.text)
+                            if !itemSub.isEmpty {
+                                Text(itemSub).font(.system(size: 11.5)).foregroundColor(Color(hex: "7A6A5B"))
+                            }
+                        }
+                        if !actionButtons.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(Array(actionButtons.enumerated()), id: \.offset) { _, actTpl in
+                                    let resolved = model.resolveObject(actTpl, state: st)
+                                    let rawLabel = sduiStr(actTpl, "label", sduiStr(actTpl, "text", "操作"))
+                                    let label = sduiInterpolate(rawLabel, state: st).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Button(label.isEmpty ? "操作" : label) {
+                                        Task { await model.runAction(resolved) }
+                                    }
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(AijuTheme.text)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(Color(hex: "FFF8F2"))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                     .padding(11).frame(maxWidth: .infinity, alignment: .leading)
@@ -1013,7 +1290,7 @@ private struct SduiPagedListView: View {
                 }
             }
         }
-        .task(id: "\(source)|\(reloadTick)") { await load() }
+        .task(id: "\(source)|\(reloadTick)|\(model.reloadToken)") { await load() }
     }
 }
 
@@ -1038,13 +1315,11 @@ private struct SduiFormView: View {
             return
         }
         var payload: [String: Any]? = nil
-        if method != "GET" && method != "HEAD" {
-            if let tmpl = node["body"] as? [String: Any] { payload = model.resolveObject(tmpl) }
-            else { payload = model.stateBody(node) }
-        }
+        if method != "GET" && method != "HEAD" { payload = model.resolveBody(node) }
         do {
             let res = try await model.api.sduiRequest(apiPath, method: method, body: payload)
-            if !resultBind.isEmpty { model.setValue(resultBind, sduiJsonString(res)) }
+            if !resultBind.isEmpty { model.applyApiResult(resultBind, res) }
+            if sduiBool(node, "refresh", false) || sduiBool(node, "reload", false) { model.reloadToken += 1 }
             var summary = ""
             if !resultField.isEmpty {
                 summary = sduiStr(res, resultField).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1092,5 +1367,619 @@ private struct SduiFormView: View {
             }
         }
         .modifier(SduiCardModifier())
+    }
+}
+
+private func sduiFindKey(_ value: Any, keys: [String], depth: Int = 0) -> Any? {
+    if depth > 6 { return nil }
+    if let o = value as? [String: Any] {
+        for k in keys {
+            if let v = o[k], !(v is NSNull) { return v }
+        }
+        for (_, v) in o {
+            if let f = sduiFindKey(v, keys: keys, depth: depth + 1) { return f }
+        }
+    } else if let a = value as? [Any] {
+        for v in a {
+            if let f = sduiFindKey(v, keys: keys, depth: depth + 1) { return f }
+        }
+    }
+    return nil
+}
+
+private func sduiApiErrorText(_ res: [String: Any], fallback: String = "请求失败") -> String {
+    if let s = res["detail"] as? String, !s.isEmpty { return s }
+    if let s = res["message"] as? String, !s.isEmpty { return s }
+    if let s = res["error"] as? String, !s.isEmpty { return s }
+    if let d = res["data"] as? [String: Any] {
+        if let s = d["detail"] as? String, !s.isEmpty { return s }
+        if let s = d["message"] as? String, !s.isEmpty { return s }
+        if let s = d["error"] as? String, !s.isEmpty { return s }
+    }
+    return fallback
+}
+
+private struct SduiUploadView: View {
+    let node: [String: Any]
+    @ObservedObject var model: SduiModel
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var showFile = false
+    @State private var uploading = false
+    @State private var progress = 0
+    @State private var errorText = ""
+    @State private var urls: [String] = []
+    @State private var names: [String] = []
+
+    private var accept: String {
+        let t = sduiStr(node, "type").lowercased()
+        let a = sduiStr(node, "accept", "").lowercased()
+        if !a.isEmpty { return a }
+        if t.contains("image") { return "image" }
+        if t.contains("video") { return "video" }
+        if t.contains("audio") { return "audio" }
+        return "media"
+    }
+
+    private var maxCount: Int {
+        if sduiBool(node, "multiple", false) { return max(1, min(9, sduiInt(node, "max_count", 9))) }
+        return 1
+    }
+
+    private var isAudio: Bool { accept == "audio" }
+    private var isImage: Bool { accept == "image" }
+    private var pickerFilter: PHPickerFilter {
+        if accept == "image" { return .images }
+        if accept == "video" { return .videos }
+        return .any(of: [.images, .videos])
+    }
+    private var allowedTypes: [UTType] {
+        if accept == "image" { return [.image] }
+        if accept == "video" { return [.movie] }
+        if accept == "audio" { return [.audio] }
+        return [.image, .movie, .audio]
+    }
+
+    private var bindKey: String { sduiBindKey(node) }
+    private var urlBind: String {
+        let explicit = sduiStr(node, "url_bind")
+        if !explicit.isEmpty { return explicit }
+        return bindKey.isEmpty ? "" : bindKey + "_url"
+    }
+    private var listBind: String { sduiStr(node, "list_bind") }
+    private var namesBind: String {
+        let n = sduiStr(node, "names_bind")
+        return n.isEmpty ? (bindKey.isEmpty ? "" : bindKey + "_names") : n
+    }
+
+    private func applyState() {
+        if !bindKey.isEmpty { model.setValue(bindKey, names.last ?? "") }
+        if !urlBind.isEmpty { model.setValue(urlBind, urls.first ?? "") }
+        if !listBind.isEmpty { model.setValue(listBind, sduiJsonString(urls)) }
+        if !namesBind.isEmpty { model.setValue(namesBind, sduiJsonString(names)) }
+        model.reloadToken += 1
+    }
+
+    private func uploadItem(data: Data, name: String, mime: String) async throws -> VoiceUpload {
+        if accept == "image" {
+            return try await model.api.uploadImage(data: data, name: name, mime: mime)
+        }
+        return try await model.api.uploadMedia(data: data, name: name, mime: mime) { pct in
+            Task { @MainActor in progress = pct }
+        }
+    }
+
+    private func finishUpload(_ up: VoiceUpload) {
+        if maxCount <= 1 {
+            urls = [up.url]
+            names = [up.name]
+        } else {
+            if !urls.contains(up.url) {
+                urls.append(up.url)
+                names.append(up.name)
+            }
+        }
+        applyState()
+    }
+
+    private func requireLogin() -> Bool {
+        if model.api.hasToken { return true }
+        model.showToast("请先登录后上传")
+        model.onShowLogin?()
+        return false
+    }
+
+    private func handlePicker() async {
+        guard !pickerItems.isEmpty else { return }
+        guard requireLogin() else { pickerItems = []; return }
+        let selected = pickerItems
+        pickerItems = []
+        uploading = true
+        errorText = ""
+        defer { uploading = false }
+        for (idx, item) in selected.enumerated() {
+            do {
+                guard urls.count < maxCount else { break }
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    errorText = "第 \(idx + 1) 个文件读取失败"
+                    continue
+                }
+                let types = item.supportedContentTypes
+                let mime = types.first?.preferredMIMEType ?? (isImage ? "image/jpeg" : "application/octet-stream")
+                let ext = types.first?.preferredFilenameExtension ?? (isImage ? "jpg" : "mp4")
+                let prefix = sduiStr(node, "name_prefix", accept == "image" ? "image" : "media")
+                let name = "\(prefix)_\(Int(Date().timeIntervalSince1970 * 1000))_\(idx).\(ext)"
+                let up = try await uploadItem(data: data, name: name, mime: mime)
+                finishUpload(up)
+            } catch {
+                errorText = "上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+                model.showToast(errorText)
+            }
+        }
+        progress = 0
+    }
+
+    private func handleFile(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let err):
+            errorText = "选择文件失败：\(err.localizedDescription)"
+        case .success(let fileUrl):
+            guard requireLogin() else { return }
+            uploading = true
+            errorText = ""
+            Task { @MainActor in
+                let scoped = fileUrl.startAccessingSecurityScopedResource()
+                defer {
+                    if scoped { fileUrl.stopAccessingSecurityScopedResource() }
+                    uploading = false
+                    progress = 0
+                }
+                do {
+                    let data = try Data(contentsOf: fileUrl)
+                    let rawName = fileUrl.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = rawName.isEmpty ? "\(accept)_\(Int(Date().timeIntervalSince1970 * 1000)).bin" : rawName
+                    let mime = UTType(filenameExtension: fileUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    let up = try await uploadItem(data: data, name: name, mime: mime)
+                    finishUpload(up)
+                    model.showToast("已上传：\(up.name)")
+                } catch {
+                    errorText = "上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)"
+                    model.showToast(errorText)
+                }
+            }
+        }
+    }
+
+    private func clearUploaded() {
+        urls = []
+        names = []
+        if !bindKey.isEmpty { model.setValue(bindKey, "") }
+        if !urlBind.isEmpty { model.setValue(urlBind, "") }
+        if !listBind.isEmpty { model.setValue(listBind, "[]") }
+        if !namesBind.isEmpty { model.setValue(namesBind, "[]") }
+        model.reloadToken += 1
+    }
+
+    var body: some View {
+        let label = model.interpolate(sduiStr(node, "label", sduiStr(node, "title"))).trimmingCharacters(in: .whitespacesAndNewlines)
+        let hint = model.interpolate(sduiStr(node, "hint", sduiStr(node, "subtitle"))).trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionText = sduiStr(node, "action_label", "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clearLabel = model.interpolate(sduiStr(node, "clear_label", "清空")).trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 7) {
+            if !label.isEmpty {
+                Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(Color(hex: "5F574B"))
+            }
+            if !hint.isEmpty {
+                Text(hint).font(.system(size: 11)).foregroundColor(Color(hex: "7A6A5B")).fixedSize(horizontal: false, vertical: true)
+            }
+            if !isAudio {
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: maxCount, matching: pickerFilter, photoLibrary: .shared()) {
+                    HStack(spacing: 7) {
+                        Image(systemName: isImage ? "photo.on.rectangle.angled" : "film").font(.system(size: 15))
+                        Text(uploading ? "上传中 \(progress)%…" : (actionText.isEmpty ? (urls.isEmpty ? "从相册选择" : "继续添加") : actionText))
+                            .font(.system(size: 12.5, weight: .bold))
+                    }
+                    .foregroundColor(AijuTheme.text)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color(hex: "FAF5EE"))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color(hex: "D9CABC"), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+                .disabled(uploading || urls.count >= maxCount)
+                .onChange(of: pickerItems) { _ in
+                    Task { await handlePicker() }
+                }
+            }
+            Button {
+                if !uploading { showFile = true }
+            } label: {
+                Text(isAudio ? (uploading ? "上传中 \(progress)%…" : "选择音频文件") : "从文件选择")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(AijuTheme.text)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Color.white)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .disabled(uploading || urls.count >= maxCount)
+            if uploading {
+                ProgressView(value: Double(max(0, min(100, progress))), total: 100).tint(Color(hex: "E85D2A"))
+            }
+            if !urls.isEmpty {
+                if isImage {
+                    AsyncImage(url: URL(string: model.api.resolveUrl(urls.first ?? ""))) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Color(hex: "F3EEE5")
+                        }
+                    }
+                    .frame(height: 120)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                Text("已上传 \(urls.count) 个文件：\((names.last ?? urls.last ?? ""))")
+                    .font(.system(size: 11)).foregroundColor(Color(hex: "1F6B49")).lineLimit(2)
+                Button(clearLabel.isEmpty ? "清空" : clearLabel) { clearUploaded() }
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(Color(hex: "9A2E1B"))
+                    .buttonStyle(.plain)
+            } else if !sduiStr(node, "placeholder", "").isEmpty {
+                Text(model.interpolate(sduiStr(node, "placeholder"))).font(.system(size: 11)).foregroundColor(Color(hex: "7A6A5B"))
+            }
+            if !errorText.isEmpty {
+                Text(errorText).font(.system(size: 11)).foregroundColor(Color(hex: "B3261E"))
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .fileImporter(isPresented: $showFile, allowedContentTypes: allowedTypes) { result in handleFile(result) }
+    }
+}
+
+private struct SduiVideoPlayerView: View {
+    let node: [String: Any]
+    @ObservedObject var model: SduiModel
+
+    private var resolved: String {
+        let bind = sduiStr(node, "bind", "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTpl = sduiStr(node, "url", sduiStr(node, "src", ""))
+        let raw: String
+        if !rawTpl.isEmpty { raw = model.interpolate(rawTpl) } else if !bind.isEmpty { raw = model.value(bind) } else { raw = "" }
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "" : model.api.resolveUrl(clean)
+    }
+
+    var body: some View {
+        let u = resolved
+        let height = CGFloat(max(120, min(520, sduiInt(node, "height", 200))))
+        let caption = model.interpolate(sduiStr(node, "caption")).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !u.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                DemoVideoPlayerView(urlString: u)
+                if !caption.isEmpty {
+                    Text(caption).font(.system(size: 11)).foregroundColor(Color(hex: "7A6A5B"))
+                }
+                if sduiBool(node, "show_actions", true) {
+                    HStack(spacing: 8) {
+                        Button("打开 / 下载") {
+                            if let url = URL(string: u) {
+                                Task { @MainActor in UIApplication.shared.open(url, options: [:], completionHandler: nil) }
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .bold)).foregroundColor(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color(hex: "E85D2A")).clipShape(RoundedRectangle(cornerRadius: 8))
+                        Button("复制地址") {
+                            UIPasteboard.general.string = u
+                            model.showToast("地址已复制")
+                        }
+                        .font(.system(size: 11.5, weight: .bold)).foregroundColor(AijuTheme.text)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color.white).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        } else if !sduiStr(node, "empty_text", "").isEmpty {
+            Text(model.interpolate(sduiStr(node, "empty_text"))).font(.system(size: 12)).foregroundColor(Color(hex: "7A6A5B"))
+        }
+    }
+}
+
+private struct SduiAudioPlayerView: View {
+    let node: [String: Any]
+    @ObservedObject var model: SduiModel
+    @State private var player: AVPlayer?
+    @State private var playing = false
+    @State private var currentUrl = ""
+
+    private var resolved: String {
+        let bind = sduiStr(node, "bind", "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTpl = sduiStr(node, "url", sduiStr(node, "src", ""))
+        let raw: String
+        if !rawTpl.isEmpty { raw = model.interpolate(rawTpl) } else if !bind.isEmpty { raw = model.value(bind) } else { raw = "" }
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "" : model.api.resolveUrl(clean)
+    }
+
+    private func toggle(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        if currentUrl != urlString {
+            player?.pause()
+            player = AVPlayer(url: url)
+            currentUrl = urlString
+            playing = false
+        }
+        if playing {
+            player?.pause()
+            playing = false
+        } else {
+            player?.play()
+            playing = true
+        }
+    }
+
+    var body: some View {
+        let u = resolved
+        let label = model.interpolate(sduiStr(node, "label")).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !u.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if !label.isEmpty {
+                    Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(Color(hex: "5F574B"))
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        toggle(u)
+                    } label: {
+                        Text(playing ? "暂停播放" : "播放音频")
+                            .font(.system(size: 12.5, weight: .bold)).foregroundColor(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .background(Color(hex: "E85D2A")).clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                    if sduiBool(node, "show_actions", true) {
+                        Button("打开 / 下载") {
+                            if let url = URL(string: u) {
+                                Task { @MainActor in UIApplication.shared.open(url, options: [:], completionHandler: nil) }
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .bold)).foregroundColor(AijuTheme.text)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(Color.white).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .onChange(of: u) { _ in
+                player?.pause()
+                player = nil
+                playing = false
+                currentUrl = ""
+            }
+            .onDisappear { player?.pause(); playing = false }
+        }
+    }
+}
+
+private struct SduiAsyncJobView: View {
+    let node: [String: Any]
+    @ObservedObject var model: SduiModel
+    @State private var running = false
+    @State private var cancelled = false
+    @State private var progress = 0
+    @State private var statusText = ""
+    @State private var errorText = ""
+    @State private var jobId = ""
+
+    private func cancelJob() {
+        cancelled = true
+        let cancelApi = model.interpolate(sduiStr(node, "cancel_api", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cancelApi.isEmpty {
+            let method = sduiStr(node, "cancel_method", "POST").uppercased()
+            let body = (method == "GET" || method == "HEAD") ? nil : model.resolveBody(node, bodyKey: "cancel_body", allowStateFallback: false)
+            Task { _ = try? await model.api.sduiRequest(cancelApi, method: method, body: body) }
+        }
+        running = false
+        statusText = model.interpolate(sduiStr(node, "cancelled_text", "已停止任务")).trimmingCharacters(in: .whitespacesAndNewlines)
+        model.showToast(statusText.isEmpty ? "已停止任务" : statusText)
+    }
+
+    private func runJob() async {
+        if running { return }
+        if !model.api.hasToken {
+            model.showToast("请先登录后使用")
+            model.onShowLogin?()
+            return
+        }
+        let startPath = model.interpolate(sduiStr(node, "start_api", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+        if startPath.isEmpty { model.showToast("未配置任务接口"); return }
+        running = true
+        cancelled = false
+        progress = 0
+        errorText = ""
+        jobId = ""
+        statusText = model.interpolate(sduiStr(node, "starting_text", "正在提交任务…")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let startMethod = sduiStr(node, "start_method", "POST").uppercased()
+        let startBody = (startMethod == "GET" || startMethod == "HEAD") ? nil : model.resolveBody(node, bodyKey: "start_body", allowStateFallback: false)
+        do {
+            let res = try await model.api.sduiRequest(startPath, method: startMethod, body: startBody)
+            if let ok = res["success"] as? Bool, !ok {
+                throw VoiceApiError(sduiApiErrorText(res, fallback: "任务提交失败"))
+            }
+            let jobPath = sduiStr(node, "job_id_path").trimmingCharacters(in: .whitespacesAndNewlines)
+            var jid = ""
+            if !jobPath.isEmpty { jid = sduiAnyString(sduiValueAtPath(res, jobPath)).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if jid.isEmpty { jid = sduiAnyString(sduiFindKey(res, keys: ["job_id", "task_id", "taskId", "jid"])).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if jid.isEmpty { throw VoiceApiError("服务器没有返回任务编号") }
+            jobId = jid
+            let jobBind = sduiStr(node, "job_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !jobBind.isEmpty { model.setValue(jobBind, jid) }
+            let startMsg = model.interpolate(sduiStr(node, "start_success_message", "任务已提交，正在处理…")).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !startMsg.isEmpty { statusText = startMsg }
+            let statusTpl = sduiStr(node, "status_api", "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if statusTpl.isEmpty {
+                progress = 100
+                running = false
+                statusText = model.interpolate(sduiStr(node, "success_message", "任务完成")).trimmingCharacters(in: .whitespacesAndNewlines)
+                model.showToast(statusText.isEmpty ? "任务完成" : statusText)
+                return
+            }
+            let maxPolls = max(1, sduiInt(node, "max_polls", 180))
+            let interval = max(300, sduiInt(node, "poll_interval_ms", 2000))
+            let maxErrors = max(1, sduiInt(node, "max_errors", 5))
+            let configuredSuccess = sduiStringList(node["success_values"])
+            let successVals = Set((configuredSuccess.isEmpty ? ["SUCCESS", "SUCCEEDED", "DONE", "COMPLETED", "FINISH", "FINISHED"] : configuredSuccess).map { $0.uppercased() })
+            let configuredFail = sduiStringList(node["fail_values"])
+            let failVals = Set((configuredFail.isEmpty ? ["FAILED", "FAIL", "ERROR", "CANCELLED", "CANCELED", "STOPPED"] : configuredFail).map { $0.uppercased() })
+            var consecutiveErrors = 0
+            for _ in 0..<maxPolls {
+                if cancelled || Task.isCancelled {
+                    running = false
+                    statusText = model.interpolate(sduiStr(node, "cancelled_text", "已停止任务"))
+                    return
+                }
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000)
+                if cancelled || Task.isCancelled {
+                    running = false
+                    statusText = model.interpolate(sduiStr(node, "cancelled_text", "已停止任务"))
+                    return
+                }
+                let statusPath = model.interpolate(statusTpl).trimmingCharacters(in: .whitespacesAndNewlines)
+                let statusMethod = sduiStr(node, "status_method", "GET").uppercased()
+                let statusBody = (statusMethod == "GET" || statusMethod == "HEAD") ? nil : model.resolveBody(node, bodyKey: "status_body", allowStateFallback: false)
+                let stRes: [String: Any]
+                do {
+                    stRes = try await model.api.sduiRequest(statusPath, method: statusMethod, body: statusBody)
+                    consecutiveErrors = 0
+                } catch {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= maxErrors { throw error }
+                    continue
+                }
+                let statusPathExplicit = sduiStr(node, "status_path").trimmingCharacters(in: .whitespacesAndNewlines)
+                var stRaw = ""
+                if !statusPathExplicit.isEmpty { stRaw = sduiAnyString(sduiValueAtPath(stRes, statusPathExplicit)) }
+                if stRaw.isEmpty { stRaw = sduiAnyString(sduiFindKey(stRes, keys: ["status", "state", "phase"])) }
+                let st = stRaw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let pPath = sduiStr(node, "progress_path").trimmingCharacters(in: .whitespacesAndNewlines)
+                let pVal: Any? = pPath.isEmpty ? sduiFindKey(stRes, keys: ["provider_progress", "progress", "percent", "percentage"]) : sduiValueAtPath(stRes, pPath)
+                let pStr = sduiAnyString(pVal).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pn = Double(pStr) {
+                    let pp = (pn > 0 && pn <= 1) ? pn * 100 : pn
+                    progress = max(progress, max(0, min(100, Int(pp.rounded()))))
+                }
+                let progBind = sduiStr(node, "progress_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !progBind.isEmpty { model.setValue(progBind, String(progress)) }
+                let stateBind = sduiStr(node, "status_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stateBind.isEmpty { model.setValue(stateBind, st) }
+                if successVals.contains(st) {
+                    let urlPath = sduiStr(node, "result_url_path").trimmingCharacters(in: .whitespacesAndNewlines)
+                    var rawUrl = ""
+                    if !urlPath.isEmpty { rawUrl = sduiAnyString(sduiValueAtPath(stRes, urlPath)) }
+                    if rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        rawUrl = sduiAnyString(sduiFindKey(stRes, keys: ["video_url", "output_url", "result_url", "url", "video", "output", "audio_url"]))
+                    }
+                    rawUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if rawUrl.isEmpty && sduiBool(node, "result_required", true) {
+                        throw VoiceApiError("任务完成但没有返回结果地址")
+                    }
+                    if !rawUrl.isEmpty {
+                        let full = model.api.resolveUrl(rawUrl)
+                        let resultBind = sduiStr(node, "result_bind").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !resultBind.isEmpty { model.setValue(resultBind, full) }
+                    }
+                    progress = 100
+                    let okMsg = model.interpolate(sduiStr(node, "success_message", "任务完成")).trimmingCharacters(in: .whitespacesAndNewlines)
+                    statusText = okMsg.isEmpty ? "任务完成" : okMsg
+                    running = false
+                    if !okMsg.isEmpty { model.showToast(okMsg) }
+                    if let onSuccess = node["on_success"] as? [String: Any] { await model.runAction(onSuccess) }
+                    return
+                }
+                if !st.isEmpty && failVals.contains(st) {
+                    let msg = sduiAnyString(sduiFindKey(stRes, keys: ["error", "detail", "message"]))
+                    throw VoiceApiError(msg.isEmpty ? "任务处理失败" : msg)
+                }
+                let runningTpl = sduiStr(node, "running_text", "任务处理中…")
+                let runningMsg = model.interpolate(runningTpl).trimmingCharacters(in: .whitespacesAndNewlines)
+                let serverMsg = sduiAnyString(sduiFindKey(stRes, keys: ["message"]))
+                statusText = serverMsg.isEmpty ? runningMsg : serverMsg
+            }
+            throw VoiceApiError(model.interpolate(sduiStr(node, "timeout_message", "任务超时，请稍后重试")))
+        } catch {
+            running = false
+            let msg = (error as? VoiceApiError)?.message ?? error.localizedDescription
+            errorText = "失败：\(msg)"
+            statusText = errorText
+            model.showToast(errorText)
+        }
+    }
+
+    var body: some View {
+        let title = model.interpolate(sduiStr(node, "title")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = model.interpolate(sduiStr(node, "subtitle")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let startLabel = model.interpolate(sduiStr(node, "start_label", "开始生成")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let runningLabel = model.interpolate(sduiStr(node, "running_label", "处理中…")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cancelLabel = model.interpolate(sduiStr(node, "cancel_label", "停止生成")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let showProgress = sduiBool(node, "show_progress", true)
+        VStack(alignment: .leading, spacing: 8) {
+            if !title.isEmpty {
+                Text(title).font(.system(size: 14, weight: .bold)).foregroundColor(AijuTheme.text)
+            }
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.system(size: 11.5)).foregroundColor(Color(hex: "7A6A5B")).fixedSize(horizontal: false, vertical: true)
+            }
+            if showProgress && (running || progress > 0) {
+                ProgressView(value: Double(max(0, min(100, progress))), total: 100).tint(Color(hex: "E85D2A"))
+            }
+            if !statusText.isEmpty {
+                Text(statusText)
+                    .font(.system(size: 12))
+                    .foregroundColor(errorText.isEmpty ? Color(hex: "7A6A5B") : Color(hex: "B3261E"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                Task { await runJob() }
+            } label: {
+                Text(running ? (runningLabel.isEmpty ? "处理中…" : runningLabel) : (startLabel.isEmpty ? "开始生成" : startLabel))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(running ? Color(hex: "C9B8A8") : Color(hex: "E85D2A"))
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+            }
+            .buttonStyle(.plain)
+            .disabled(running)
+            if running {
+                Button(cancelLabel.isEmpty ? "停止生成" : cancelLabel) { cancelJob() }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(AijuTheme.text)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Color.white)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: "E7D9CA"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onDisappear { cancelled = true }
     }
 }
