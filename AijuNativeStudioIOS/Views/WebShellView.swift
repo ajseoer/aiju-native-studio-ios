@@ -210,6 +210,7 @@ struct WebShellView: UIViewRepresentable {
             }
         }
 
+        @available(iOS 18.4, *)
         func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
             DispatchQueue.main.async {
                 guard let vc = self.topController() else { completionHandler(nil); return }
