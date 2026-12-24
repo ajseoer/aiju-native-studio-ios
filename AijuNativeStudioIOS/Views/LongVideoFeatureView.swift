@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct LongVideoSegmentDraft: Identifiable, Equatable {
     let id = UUID()
@@ -28,6 +29,7 @@ final class LongVideoDraftStore: ObservableObject {
     @Published var clipUrls: [String] = []
     @Published var refs: [[String: Any]] = []
     @Published var reviseNote: String = ""
+    @Published var lastCloudUpdated: String = ""
 
     private let api = AijuVoiceApi.shared
     private var workTask: Task<Void, Never>?
@@ -495,6 +497,7 @@ final class LongVideoDraftStore: ObservableObject {
     private func bindJob(_ job: [String: Any], fallbackLinkedId: String = "") {
         let jid = rfStr(job, "id").trimmingCharacters(in: .whitespacesAndNewlines)
         if !jid.isEmpty { jobId = jid }
+        lastCloudUpdated = rfStr(job, "updated")
         let name = rfStr(job, "name").isEmpty ? rfStr(job, "display_name") : rfStr(job, "name")
         let ttl = name.isEmpty ? rfStr(job, "title") : name
         if !ttl.isEmpty { title = ttl }
@@ -665,6 +668,24 @@ final class LongVideoDraftStore: ObservableObject {
         }
     }
 
+    func refreshFromCloudIfIdle() {
+        if busy { return }
+        Task { @MainActor in
+            var jobs: [[String: Any]] = []
+            if api.hasToken {
+                if let arr = try? await self.fetchCloudLongJobs(), !arr.isEmpty { jobs = arr }
+            }
+            if jobs.isEmpty { jobs = self.localJobs() }
+            guard let job = jobs.first else { return }
+            let jid = rfStr(job, "id").trimmingCharacters(in: .whitespacesAndNewlines)
+            let upd = rfStr(job, "updated")
+            if jid == self.jobId && upd == self.lastCloudUpdated { return }
+            let lp = rfStr(job, "linked_project_id").isEmpty ? rfStr(job, "project_id") : rfStr(job, "linked_project_id")
+            if !self.linkedProjectId.isEmpty && !lp.isEmpty && lp != self.linkedProjectId { return }
+            self.bindJob(job)
+        }
+    }
+
     func stop() {
         workTask?.cancel()
         workTask = nil
@@ -788,6 +809,10 @@ struct LongVideoFeatureView: View {
                 await vm.loadLatestCloudJob()
             }
             await vm.loadModels()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aijuRealtimeUserData)) { note in
+            let keys = (note.object as? [String]) ?? []
+            if keys.contains("aiju_quick_jobs") { vm.refreshFromCloudIfIdle() }
         }
         .onDisappear { vm.stop() }
     }
