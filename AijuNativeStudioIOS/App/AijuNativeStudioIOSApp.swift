@@ -3,9 +3,16 @@ import SwiftUI
 @main
 @MainActor
 struct AijuNativeStudioIOSApp: App {
+    @StateObject private var store = StudioStore()
+
+    init() {
+        _ = AppUiConfigStore.shared
+    }
+
     var body: some Scene {
         WindowGroup {
-            WebShellView()
+            ContentView()
+                .environmentObject(store)
                 .preferredColorScheme(.light)
         }
     }
