@@ -317,6 +317,7 @@ struct ContentView: View {
 
 struct BrandHeaderView: View {
     @EnvironmentObject var store: StudioStore
+    @ObservedObject private var uiConfig = AppUiConfigStore.shared
     let loggedIn: Bool
     let onHome: () -> Void
     let onAccount: () -> Void
@@ -328,9 +329,7 @@ struct BrandHeaderView: View {
     }
 
     private var navItems: [String] {
-        store.isAdmin
-            ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
-            : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
+        uiConfig.quickNavLabels(isAdmin: store.isAdmin)
     }
 
     private func heroNav(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -381,7 +380,7 @@ struct BrandHeaderView: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("爱剧AI")
+                            Text(uiConfig.brandName)
                                 .font(.system(size: 21, weight: .heavy))
                                 .foregroundColor(.white)
                             Text("AI 短剧导演工作台")
@@ -743,6 +742,7 @@ struct StepTabsCardView: View {
 
 struct WideBrandHeaderView: View {
     @EnvironmentObject var store: StudioStore
+    @ObservedObject private var uiConfig = AppUiConfigStore.shared
     let screenWidth: CGFloat
     let loggedIn: Bool
     let onHome: () -> Void
@@ -755,9 +755,7 @@ struct WideBrandHeaderView: View {
     }
 
     private var navItems: [String] {
-        store.isAdmin
-            ? ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理", "API模型配置"]
-            : ["AI翻唱工坊", "AI直播工坊", "AI视频工坊", "项目管理"]
+        uiConfig.quickNavLabels(isAdmin: store.isAdmin)
     }
 
     private func heroNav(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -808,7 +806,7 @@ struct WideBrandHeaderView: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("爱剧AI")
+                            Text(uiConfig.brandName)
                                 .font(.system(size: 20, weight: .heavy))
                                 .foregroundColor(.white)
                             Text("AI DRAMA STUDIO · 一站式短剧导演工作台")
