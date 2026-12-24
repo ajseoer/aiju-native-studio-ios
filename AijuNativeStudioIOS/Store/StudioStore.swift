@@ -14,6 +14,7 @@ final class StudioStore: ObservableObject {
     @Published var memberLedger: [[String: Any]] = []
     @Published var memberLoading: Bool = false
     @Published var updateLabel: String = ""
+    @Published var updateUrl: String = ""
     @Published var agentRules: [[String: Any]] = []
     @Published var storyboardRules: [[String: Any]] = []
     @Published var styleRuleLibrary: StyleRuleLibrary = .empty
@@ -1165,7 +1166,9 @@ final class StudioStore: ObservableObject {
     func pollWebUpdate() async {
         let t = Int(Date().timeIntervalSince1970 * 1000)
         // 只检查 App 版本更新；不再显示网页端版本更新提示。
-        let iosVer = await fetchVersionText("https://ainiseo.com/mj/files/ios-info.json?t=\(t)", key: "version")
+        let info = await fetchVersionInfo("https://ainiseo.com/mj/files/ios-info.json?t=\(t)")
+        let iosVer = info.0
+        if !info.1.isEmpty && updateUrl != info.1 { updateUrl = info.1 }
         let current = ((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var nextLabel = ""
@@ -1175,8 +1178,38 @@ final class StudioStore: ObservableObject {
         if updateLabel != nextLabel { updateLabel = nextLabel }
     }
 
+    var updateDownloadURL: URL? {
+        let s = updateUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(string: s.isEmpty ? "https://gjtnb.npiqnd.cn:8443/api/c/c7036a7c" : s)
+    }
+
+    func handleRealtimeUserData(keys: [String]) {
+        guard isLoggedIn, voiceApi.hasToken, !isStreaming else { return }
+        let want = keys.contains("aiju_drama_projects") || keys.contains("aiju_deleted_projects") || keys.contains("aiju_quick_jobs")
+        if !want || cloudRestoring { return }
+        Task { @MainActor in
+            await self.restoreProjectsFromCloud()
+        }
+    }
+
     func acceptWebUpdate() {
         updateLabel = ""
+    }
+
+    private func fetchVersionInfo(_ urlString: String) async -> (String, String) {
+        guard let url = URL(string: urlString) else { return ("", "") }
+        do {
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            req.timeoutInterval = 8
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ("", "") }
+            let v = ((obj["version"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let u = ((obj["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (v, u)
+        } catch {
+            return ("", "")
+        }
     }
 
     func selectProject(_ id: String) {

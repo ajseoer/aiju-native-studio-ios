@@ -761,6 +761,7 @@ final class AijuVoiceApi {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(aijuRealtimeClientId(), forHTTPHeaderField: "X-Client-Id")
         if auth && hasToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }

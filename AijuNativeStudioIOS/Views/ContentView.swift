@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Combine
 
 struct ContentView: View {
     @EnvironmentObject var store: StudioStore
@@ -249,6 +250,7 @@ struct ContentView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: store.toast)
             .task {
+                RealtimeClient.shared.start()
                 while !Task.isCancelled {
                     await store.pollWebUpdate()
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -316,6 +318,16 @@ struct ContentView: View {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     activeFeature = feature
                 }
+            }
+            .onChange(of: store.isLoggedIn) { _ in
+                RealtimeClient.shared.restart()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .aijuRealtimeUserData)) { note in
+                let keys = (note.object as? [String]) ?? []
+                store.handleRealtimeUserData(keys: keys)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .aijuRealtimeAppVersion)) { _ in
+                Task { await store.pollWebUpdate() }
             }
         }
     }
@@ -435,7 +447,7 @@ struct BrandHeaderView: View {
                         .clipShape(Capsule())
                         if !store.updateLabel.isEmpty {
                             Button {
-                                if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
+                                if let url = store.updateDownloadURL {
                                     UIApplication.shared.open(url)
                                 }
                                 store.acceptWebUpdate()
@@ -832,7 +844,7 @@ struct WideBrandHeaderView: View {
                             .clipShape(Capsule())
                         if !store.updateLabel.isEmpty {
                             Button {
-                                if let url = URL(string: "https://rpgdy.aymnur.cn:8443/api/c/c7036a7c") {
+                                if let url = store.updateDownloadURL {
                                     UIApplication.shared.open(url)
                                 }
                                 store.acceptWebUpdate()
