@@ -310,6 +310,13 @@ struct ContentView: View {
                     store.showToast("读取 TXT 文件失败")
                 }
             }
+            .onChange(of: store.requestedFeature) { next in
+                guard let feature = next else { return }
+                store.requestedFeature = nil
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    activeFeature = feature
+                }
+            }
         }
     }
 

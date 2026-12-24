@@ -71,6 +71,10 @@ final class StudioStore: ObservableObject {
     @Published var videoURL: String?
     @Published var isVideoGenerating: Bool = false
     @Published var homeBanner: [String: Any] = [:]
+    @Published var characterImageBusy: Bool = false
+    @Published var characterImageStatus: String = ""
+    @Published var requestedFeature: String? = nil
+    private var pendingLongProjectId: String? = nil
 
     let voiceApi = AijuVoiceApi.shared
     private var streamTask: Task<Void, Never>?
@@ -203,8 +207,14 @@ final class StudioStore: ObservableObject {
         let segArr: [[String: Any]] = ordered.map {
             ["startSec": $0.startSec, "endSec": $0.endSec, "content": $0.content]
         }
-        let charArr: [[String: Any]] = p.characters.map {
-            ["name": $0.name, "persona": $0.persona, "appearance": $0.appearance]
+        let charArr: [[String: Any]] = p.characters.map { c in
+            [
+                "name": c.name, "role": c.persona, "persona": c.persona,
+                "appearance": c.appearance, "look": c.appearance.isEmpty ? c.persona : c.appearance,
+                "image_url": c.imageUrl, "image": c.imageUrl,
+                "image_path": c.imagePath, "image_name": c.imageName,
+                "image_source": c.imageSource, "fixed": c.fixed, "image_look": c.imageLook
+            ]
         }
         let shotArr: [[String: Any]] = p.shots.map {
             ["durationSec": $0.durationSec, "sceneDescription": $0.sceneDescription, "visualDescription": $0.visualDescription]
@@ -229,7 +239,7 @@ final class StudioStore: ObservableObject {
             "created": updated, "updated": updated, "nameLocked": true,
             "document": document, "mode": "novel", "total": total, "seg": 45, "style": p.style,
             "scriptEpisodes": epArr, "currentEpisodeId": curID, "sbOptions": sb,
-            "plan": ["segments": planSegs, "builtAt": updated] as [String: Any],
+            "plan": ["segments": planSegs, "characters": charArr, "builtAt": updated] as [String: Any],
             "app_segments": segArr, "app_characters": charArr, "app_shots": shotArr, "app_video": video
         ]
     }
@@ -255,7 +265,11 @@ final class StudioStore: ObservableObject {
                         if !(v is NSNull) { item[k] = v }
                     }
                     if let mode = old["mode"], !(mode is NSNull) { item["mode"] = mode }
-                    if p.shots.isEmpty, let oldPlan = old["plan"], !(oldPlan is NSNull) {
+                    if p.shots.isEmpty, var oldPlan = old["plan"] as? [String: Any] {
+                        let localPlan = (item["plan"] as? [String: Any]) ?? [:]
+                        if let localChars = localPlan["characters"] as? [[String: Any]], !localChars.isEmpty {
+                            oldPlan["characters"] = localChars
+                        }
                         item["plan"] = oldPlan
                     }
                 }
@@ -385,8 +399,10 @@ final class StudioStore: ObservableObject {
                 var segs: [ScriptSegment] = (o["app_segments"] as? [[String: Any]] ?? []).map { s in
                     ScriptSegment(startSec: rfInt(s, "startSec", "start_sec"), endSec: rfInt(s, "endSec", "end_sec"), content: (s["content"] as? String) ?? "")
                 }
-                var chars: [CharacterProfile] = (o["app_characters"] as? [[String: Any]] ?? []).map { c in
-                    CharacterProfile(name: rfStr(c, "name"), persona: rfStr(c, "persona"), appearance: rfStr(c, "appearance"))
+                var chars: [CharacterProfile] = parseCloudCharacters(o["app_characters"] as? [[String: Any]] ?? [])
+                if let planObj = o["plan"] as? [String: Any],
+                   let planChars = planObj["characters"] as? [[String: Any]], !planChars.isEmpty {
+                    chars = mergeCloudCharacters(primary: chars, plan: parseCloudCharacters(planChars))
                 }
                 var shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
                     StoryboardShot(durationSec: rfInt(sh, "durationSec", "duration_sec"), sceneDescription: rfStr(sh, "sceneDescription"), visualDescription: rfStr(sh, "visualDescription"))
@@ -401,7 +417,29 @@ final class StudioStore: ObservableObject {
                     } else {
                         segs = [ScriptSegment(startSec: 0, endSec: remoteTotal, content: effectiveDoc)]
                     }
-                    chars = ScriptAnalyzer.extractCharacters(effectiveDoc)
+                    let parsedChars = ScriptAnalyzer.extractCharacters(effectiveDoc)
+                    if chars.isEmpty {
+                        chars = parsedChars
+                    } else if !parsedChars.isEmpty {
+                        var oldMap: [String: CharacterProfile] = [:]
+                        for c in chars { oldMap[c.name.trimmingCharacters(in: .whitespacesAndNewlines)] = c }
+                        chars = parsedChars.map { fresh in
+                            let key = fresh.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard let old = oldMap[key] else { return fresh }
+                            var next = fresh
+                            if !old.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (old.imageSource == "manual" || old.fixed) {
+                                next.imageUrl = old.imageUrl
+                                next.imagePath = old.imagePath
+                                next.imageName = old.imageName
+                                next.imageSource = old.imageSource
+                                next.fixed = old.fixed
+                                next.imageLook = old.imageLook
+                            }
+                            if next.persona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next.persona = old.persona }
+                            if next.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next.appearance = old.appearance }
+                            return next
+                        }
+                    }
                     shots = ScriptAnalyzer.buildStoryboard(effectiveDoc)
                 }
                 let video = rfStr(o, "app_video")
@@ -891,6 +929,7 @@ final class StudioStore: ObservableObject {
             if directorStage == "idle" { directorStage = "episode" }
         }
         refreshDirectorTimeline()
+        if !directorEpisodesMap.isEmpty { showDirectorNextEpisodeCard() }
     }
 
     private func applyWebDirectorState(_ raw: [String: Any]) {
@@ -932,6 +971,7 @@ final class StudioStore: ObservableObject {
         else if !directorOutline.isEmpty { directorStage = "outline" }
         else if directorBible != nil { directorStage = "bible" }
         refreshDirectorTimeline()
+        if !directorEpisodesMap.isEmpty { showDirectorNextEpisodeCard() }
         agentMessages = []
         let idea = directorIdea.trimmingCharacters(in: .whitespacesAndNewlines)
         if directorStage != "idle" || !idea.isEmpty || !directorAnswers.isEmpty {
@@ -1594,6 +1634,315 @@ final class StudioStore: ObservableObject {
               let index = projects.firstIndex(where: { $0.id == pid }) else { return }
         projects[index].characters.removeAll(where: { $0.id == character.id })
         saveProjects()
+    }
+
+    private func parseCloudCharacters(_ arr: [[String: Any]]) -> [CharacterProfile] {
+        var out: [CharacterProfile] = []
+        for c in arr {
+            let name = rfStr(c, "name").trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty { continue }
+            let persona = rfStr(c, "persona").isEmpty ? rfStr(c, "role") : rfStr(c, "persona")
+            let appearance = rfStr(c, "appearance").isEmpty ? rfStr(c, "look") : rfStr(c, "appearance")
+            let img = rfStr(c, "image_url").isEmpty ? rfStr(c, "image") : rfStr(c, "image_url")
+            out.append(CharacterProfile(
+                name: name, persona: persona, appearance: appearance,
+                imageUrl: img,
+                imagePath: rfStr(c, "image_path").isEmpty ? img : rfStr(c, "image_path"),
+                imageName: rfStr(c, "image_name"),
+                imageSource: rfStr(c, "image_source"),
+                fixed: rfBool(c, "fixed"),
+                imageLook: rfStr(c, "image_look")
+            ))
+        }
+        return out
+    }
+
+    private func mergeCloudCharacters(primary: [CharacterProfile], plan: [CharacterProfile]) -> [CharacterProfile] {
+        var map: [String: CharacterProfile] = [:]
+        var order: [String] = []
+        for c in primary {
+            let k = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if k.isEmpty { continue }
+            map[k] = c
+            if !order.contains(k) { order.append(k) }
+        }
+        for pc in plan {
+            let k = pc.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if k.isEmpty { continue }
+            if let old = map[k] {
+                var next = old
+                if next.persona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next.persona = pc.persona }
+                if next.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next.appearance = pc.appearance }
+                let planHasImg = !pc.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let usePlanImg = planHasImg && (next.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pc.imageSource == "manual" || pc.fixed)
+                if usePlanImg {
+                    next.imageUrl = pc.imageUrl
+                    next.imagePath = pc.imagePath
+                    next.imageName = pc.imageName
+                    next.imageSource = pc.imageSource
+                    next.fixed = pc.fixed
+                    next.imageLook = pc.imageLook
+                }
+                map[k] = next
+            } else {
+                map[k] = pc
+                order.append(k)
+            }
+        }
+        return order.compactMap { map[$0] }
+    }
+
+    func toggleCharacterFixed(_ character: CharacterProfile) {
+        guard isLoggedIn else { showToast("游客模式：请先登录"); return }
+        guard let pid = selectedProjectID,
+              let pIdx = projects.firstIndex(where: { $0.id == pid }),
+              let cIdx = projects[pIdx].characters.firstIndex(where: { $0.id == character.id }) else { return }
+        guard !projects[pIdx].characters[cIdx].imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showToast("先生成或上传人物图，再固定")
+            return
+        }
+        projects[pIdx].characters[cIdx].fixed.toggle()
+        projects[pIdx].updatedAt = Date()
+        saveProjects()
+        let c = projects[pIdx].characters[cIdx]
+        showToast(c.fixed ? "已固定「\(c.name)」，后续生成人物图不会替换" : "已取消固定「\(c.name)」")
+    }
+
+    func uploadCharacterImage(_ character: CharacterProfile, data: Data, fileName: String, mime: String) {
+        guard isLoggedIn else { showToast("游客模式：请先登录"); return }
+        guard let pid = selectedProjectID,
+              let pIdx = projects.firstIndex(where: { $0.id == pid }),
+              let cIdx = projects[pIdx].characters.firstIndex(where: { $0.id == character.id }) else { return }
+        Task { @MainActor in
+            self.characterImageBusy = true
+            defer { self.characterImageBusy = false; self.characterImageStatus = "" }
+            self.characterImageStatus = "正在上传「\(character.name.isEmpty ? "人物" : character.name)」真人图…"
+            do {
+                let up = try await self.voiceApi.uploadImage(data: data, name: fileName, mime: mime)
+                if let live = self.projects.firstIndex(where: { $0.id == pid }), self.projects[live].characters.indices.contains(cIdx) {
+                    let latest = self.projects[live].characters[cIdx]
+                    self.projects[live].characters[cIdx].imageUrl = up.url
+                    self.projects[live].characters[cIdx].imagePath = up.url
+                    self.projects[live].characters[cIdx].imageName = up.name
+                    self.projects[live].characters[cIdx].imageSource = "manual"
+                    let look = [latest.persona, latest.appearance].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "；")
+                    self.projects[live].characters[cIdx].imageLook = look
+                    self.projects[live].updatedAt = Date()
+                    self.saveProjects()
+                }
+                self.showToast("已上传「\(character.name)」真人图")
+            } catch {
+                self.showToast("上传失败：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+            }
+        }
+    }
+
+    func regenerateCharacterImage(_ character: CharacterProfile) {
+        guard isLoggedIn else { showToast("游客模式：请先登录"); return }
+        if characterImageBusy { showToast("人物图正在生成中…"); return }
+        guard let pid = selectedProjectID,
+              let pIdx = projects.firstIndex(where: { $0.id == pid }),
+              let cIdx = projects[pIdx].characters.firstIndex(where: { $0.id == character.id }) else { return }
+        Task { @MainActor in
+            self.characterImageBusy = true
+            defer { self.characterImageBusy = false; self.characterImageStatus = "" }
+            let old = self.projects[pIdx].characters[cIdx]
+            let wasFixed = old.fixed
+            self.projects[pIdx].characters[cIdx].imageUrl = ""
+            self.projects[pIdx].characters[cIdx].imagePath = ""
+            self.projects[pIdx].characters[cIdx].imageName = ""
+            self.projects[pIdx].characters[cIdx].imageSource = ""
+            self.projects[pIdx].characters[cIdx].fixed = false
+            self.projects[pIdx].characters[cIdx].imageLook = ""
+            self.saveProjects()
+            self.characterImageStatus = "正在重新生成人物图：\(old.name.isEmpty ? "人物" : old.name)…"
+            do {
+                let project = self.projects[pIdx]
+                let cleared = self.projects[pIdx].characters[cIdx]
+                let url = try await self.generateOneCharacterImage(project: project, character: cleared)
+                if let live = self.projects.firstIndex(where: { $0.id == pid }), self.projects[live].characters.indices.contains(cIdx) {
+                    self.projects[live].characters[cIdx].imageUrl = url
+                    self.projects[live].characters[cIdx].imagePath = url
+                    self.projects[live].characters[cIdx].imageName = (old.name.isEmpty ? "char" : old.name) + ".png"
+                    self.projects[live].characters[cIdx].imageSource = "ai"
+                    self.projects[live].characters[cIdx].fixed = wasFixed
+                    let look = [old.persona, old.appearance].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "；")
+                    self.projects[live].characters[cIdx].imageLook = look
+                    self.projects[live].updatedAt = Date()
+                    self.saveProjects()
+                }
+                self.showToast("已重新生成「\(old.name)」" + (wasFixed ? "，已保持固定" : "（未固定，满意请点「固定」）"))
+            } catch {
+                if let live = self.projects.firstIndex(where: { $0.id == pid }), self.projects[live].characters.indices.contains(cIdx) {
+                    self.projects[live].characters[cIdx] = old
+                    self.saveProjects()
+                }
+                self.showToast("「\(old.name)」生成失败，已恢复原图")
+            }
+        }
+    }
+
+    func generateCharacterImages(regenerateAll: Bool = true, silentIfNone: Bool = false) {
+        guard isLoggedIn else { showToast("游客模式：请先登录"); return }
+        if characterImageBusy { showToast("人物图正在生成中…"); return }
+        guard let pid = selectedProjectID, let pIdx = projects.firstIndex(where: { $0.id == pid }) else {
+            showToast("请先选择项目")
+            return
+        }
+        let projectCopy = projects[pIdx]
+        Task { @MainActor in
+            self.characterImageBusy = true
+            defer { self.characterImageBusy = false; self.characterImageStatus = "" }
+            var chars = self.projects.first(where: { $0.id == pid })?.characters ?? []
+            let script = self.documentPlainText(for: projectCopy)
+            let bad: (CharacterProfile) -> Bool = { c in
+                let n = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if n.isEmpty || n.count > 8 { return true }
+                if ["对白", "旁白", "台词", "动作", "表情", "音效"].contains(n) { return true }
+                return c.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if chars.isEmpty || chars.contains(where: bad) {
+                let fresh = ScriptAnalyzer.extractCharacters(script)
+                if !fresh.isEmpty {
+                    var oldMap: [String: CharacterProfile] = [:]
+                    for c in chars { oldMap[c.name.trimmingCharacters(in: .whitespacesAndNewlines)] = c }
+                    let merged = fresh.map { f -> CharacterProfile in
+                        let key = f.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard let o = oldMap[key] else { return f }
+                        if !o.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (o.imageSource == "manual" || o.fixed) {
+                            var n = f
+                            n.imageUrl = o.imageUrl
+                            n.imagePath = o.imagePath
+                            n.imageName = o.imageName
+                            n.imageSource = o.imageSource
+                            n.fixed = o.fixed
+                            n.imageLook = o.imageLook
+                            return n
+                        }
+                        return f
+                    }
+                    if let idx = self.projects.firstIndex(where: { $0.id == pid }) {
+                        self.projects[idx].characters = merged
+                        self.projects[idx].updatedAt = Date()
+                        self.saveProjects()
+                        chars = merged
+                    }
+                }
+            }
+            if chars.isEmpty {
+                self.showToast("没有识别到人物：请在文稿开头写「人物：苏念——26岁，…」这样的格式")
+                return
+            }
+            if regenerateAll, let idx = self.projects.firstIndex(where: { $0.id == pid }) {
+                var list = self.projects[idx].characters
+                for i in list.indices {
+                    let c = list[i]
+                    let lookKey = [c.persona, c.appearance].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "；")
+                    let stale = c.imageSource != "manual" && c.fixed && (c.imageLook.isEmpty || c.imageLook != lookKey)
+                    if c.imageSource != "manual" && (!c.fixed || stale) {
+                        list[i].imageUrl = ""
+                        list[i].imagePath = ""
+                        list[i].imageName = ""
+                        list[i].imageSource = ""
+                        list[i].fixed = false
+                        list[i].imageLook = ""
+                    }
+                }
+                self.projects[idx].characters = list
+                self.projects[idx].updatedAt = Date()
+                self.saveProjects()
+            }
+            guard let idx = self.projects.firstIndex(where: { $0.id == pid }) else { return }
+            let targets = self.projects[idx].characters.indices.filter {
+                self.projects[idx].characters[$0].imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if targets.isEmpty {
+                if !silentIfNone { self.showToast("人物图已全部生成") }
+                return
+            }
+            var success = 0
+            var failed: [String] = []
+            for (n, ci) in targets.enumerated() {
+                guard let curIdx = self.projects.firstIndex(where: { $0.id == pid }),
+                      self.projects[curIdx].characters.indices.contains(ci) else { continue }
+                let c = self.projects[curIdx].characters[ci]
+                self.characterImageStatus = "正在按剧本生成人物图：\(c.name.isEmpty ? "人物" : c.name)（\(n + 1)/\(targets.count)）…"
+                do {
+                    let url = try await self.generateOneCharacterImage(project: self.projects[curIdx], character: c)
+                    if let live = self.projects.firstIndex(where: { $0.id == pid }), self.projects[live].characters.indices.contains(ci) {
+                        self.projects[live].characters[ci].imageUrl = url
+                        self.projects[live].characters[ci].imagePath = url
+                        self.projects[live].characters[ci].imageName = (c.name.isEmpty ? "char" : c.name) + ".png"
+                        self.projects[live].characters[ci].imageSource = "ai"
+                        let look = [c.persona, c.appearance].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "；")
+                        self.projects[live].characters[ci].imageLook = look
+                        self.projects[live].updatedAt = Date()
+                        self.saveProjects()
+                    }
+                    success += 1
+                } catch {
+                    failed.append("\(c.name)：\((error as? VoiceApiError)?.message ?? error.localizedDescription)")
+                }
+            }
+            if failed.isEmpty {
+                self.showToast("已生成 \(success) 张人物图")
+            } else if success > 0 {
+                self.showToast("已生成 \(success) 张人物图，\(failed.count) 张失败：\(failed.first ?? "")")
+            } else {
+                self.showToast("人物图生成失败：\(failed.first ?? "未知错误")")
+            }
+        }
+    }
+
+    private func generateOneCharacterImage(project: StudioProject, character: CharacterProfile) async throws -> String {
+        let name = character.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let whoParts = [name, character.persona, character.appearance]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let who = whoParts.joined(separator: "，")
+        let prompt = "竖屏 9:16 电影感人物定妆照，正脸半身，人脸完整清晰地位于画面上半部中央、正对镜头，完整露出额头、眼睛、鼻子、嘴和下巴，不低头、不侧脸挡脸、不戴口罩或面具、不被头发或道具遮住脸，中性表情，纯色干净背景，光线均匀；严格按以下锁定人物设定（姓名、性别、年龄、身份、固定外貌和服装必须逐字一致，不得改变）：\(who.isEmpty ? "按剧本设定" : who)；只画一个角色，不要画成其他年龄或性别，不要和其他角色共用同一张脸；不要场景；不要文字、水印、logo、招牌。"
+        let res = try await voiceApi.promoImage(prompt: prompt, options: [
+            "size": "1024x1792",
+            "kind": "character",
+            "character": who,
+            "pic_images": [String](),
+            "style": project.style
+        ])
+        let data = (res["data"] as? [String: Any]) ?? res
+        var raw = rfStr(res, "url", "image")
+        if raw.isEmpty { raw = rfStr(data, "url", "image") }
+        if raw.isEmpty, let imgs = data["images"] as? [Any], let first = imgs.first {
+            raw = (first as? String) ?? ""
+        }
+        guard !raw.isEmpty else { throw VoiceApiError("图片模型没有返回地址") }
+        var finalUrl = raw
+        if let remote = URL(string: rfResolve(raw)) {
+            do {
+                let (bytes, _) = try await URLSession.shared.data(from: remote)
+                if !bytes.isEmpty {
+                    let fileName = (name.isEmpty ? "char" : name) + "_\(rfMs()).png"
+                    let up = try await voiceApi.uploadImage(data: bytes, name: fileName, mime: "image/png")
+                    if !up.url.isEmpty { finalUrl = up.url }
+                }
+            } catch {}
+        }
+        return finalUrl
+    }
+
+    func openLongVideoFromCurrentProject() {
+        guard isLoggedIn else { showToast("游客模式：请先登录"); return }
+        guard let p = currentProject else { showToast("请先选择项目"); return }
+        pendingLongProjectId = p.id
+        requestedFeature = "剧情视频"
+    }
+
+    func consumePendingLongProject() -> StudioProject? {
+        guard let id = pendingLongProjectId, let p = projects.first(where: { $0.id == id }) else {
+            pendingLongProjectId = nil
+            return nil
+        }
+        pendingLongProjectId = nil
+        return p
     }
 
     func updateShot(_ shot: StoryboardShot) {

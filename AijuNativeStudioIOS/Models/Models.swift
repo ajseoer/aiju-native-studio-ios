@@ -12,6 +12,67 @@ struct CharacterProfile: Identifiable, Codable, Equatable {
     var name: String
     var persona: String
     var appearance: String
+    var imageUrl: String = ""
+    var imagePath: String = ""
+    var imageName: String = ""
+    var imageSource: String = ""
+    var fixed: Bool = false
+    var imageLook: String = ""
+
+    init(
+        name: String,
+        persona: String,
+        appearance: String,
+        imageUrl: String = "",
+        imagePath: String = "",
+        imageName: String = "",
+        imageSource: String = "",
+        fixed: Bool = false,
+        imageLook: String = ""
+    ) {
+        self.name = name
+        self.persona = persona
+        self.appearance = appearance
+        self.imageUrl = imageUrl
+        self.imagePath = imagePath
+        self.imageName = imageName
+        self.imageSource = imageSource
+        self.fixed = fixed
+        self.imageLook = imageLook
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, persona, appearance
+        case imageUrl, imagePath, imageName, imageSource, fixed, imageLook
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        persona = try c.decodeIfPresent(String.self, forKey: .persona) ?? ""
+        appearance = try c.decodeIfPresent(String.self, forKey: .appearance) ?? ""
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl) ?? ""
+        imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
+        imageName = try c.decodeIfPresent(String.self, forKey: .imageName) ?? ""
+        imageSource = try c.decodeIfPresent(String.self, forKey: .imageSource) ?? ""
+        fixed = try c.decodeIfPresent(Bool.self, forKey: .fixed) ?? false
+        imageLook = try c.decodeIfPresent(String.self, forKey: .imageLook) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(persona, forKey: .persona)
+        try c.encode(appearance, forKey: .appearance)
+        try c.encode(imageUrl, forKey: .imageUrl)
+        try c.encode(imagePath, forKey: .imagePath)
+        try c.encode(imageName, forKey: .imageName)
+        try c.encode(imageSource, forKey: .imageSource)
+        try c.encode(fixed, forKey: .fixed)
+        try c.encode(imageLook, forKey: .imageLook)
+    }
 }
 
 struct StoryboardShot: Identifiable, Codable, Equatable {

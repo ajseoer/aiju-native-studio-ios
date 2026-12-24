@@ -465,6 +465,14 @@ final class AijuVoiceApi {
         return VoiceUpload(name: returnedName, url: out)
     }
 
+    func promoImage(prompt: String, options: [String: Any] = [:]) async throws -> [String: Any] {
+        guard hasToken else { throw VoiceApiError("请先登录后生成人物图", 401) }
+        var body = options
+        body["task"] = "image"
+        body["prompt"] = prompt
+        return try await requestJSON("/mj/user/promo/ai", method: "POST", body: body, auth: true)
+    }
+
     func videoModels() async throws -> [[String: Any]] {
         let r = try await requestJSON("/mj/user/video/models", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
         return (r["models"] as? [[String: Any]]) ?? []

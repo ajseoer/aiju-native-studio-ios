@@ -134,7 +134,11 @@ final class AppUiConfigStore: ObservableObject {
             if (o["hidden"] as? Bool) == true { continue }
             if (o["admin_only"] as? Bool) == true && !isAdmin { continue }
             let label = ((o["label"] as? String) ?? (o["key"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !label.isEmpty { out.append(label) }
+            if label.isEmpty || label == "剧情视频" { continue }
+            if let menu = o["menu"] as? [[String: Any]], !menu.isEmpty {
+                // iOS 快捷导航只展示一级入口；二级「剧情视频」与网页/安卓一致不显示。
+            }
+            out.append(label)
         }
         if !out.isEmpty { return out }
         return isAdmin

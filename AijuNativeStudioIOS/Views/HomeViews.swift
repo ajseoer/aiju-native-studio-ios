@@ -4,6 +4,7 @@ import Combine
 import AVKit
 import AVFoundation
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct ConversationCardView: View {
     @EnvironmentObject var store: StudioStore
@@ -69,21 +70,37 @@ struct ConversationCardView: View {
                     DirectorTimelineRowView(steps: store.directorTimeline, activeIndex: store.directorActiveTimeline)
                 }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(store.agentMessages) { message in
-                        let editAction: (() -> Void)? = (store.isLoggedIn && !store.isStreaming) ? { prompt = message.content } : nil
-                        AgentBubbleView(
-                            message: message,
-                            onEdit: editAction
-                        )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(store.agentMessages) { message in
+                                let editAction: (() -> Void)? = (store.isLoggedIn && !store.isStreaming) ? { prompt = message.content } : nil
+                                AgentBubbleView(
+                                    message: message,
+                                    onEdit: editAction
+                                )
+                            }
+                            if let choice = store.directorChoice, !store.isStreaming {
+                                DirectorChoicePanelView(choice: choice)
+                                    .padding(.top, 6)
+                            }
+                            Color.clear.frame(height: 1).id("aiju-agent-bottom")
+                        }
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
                     }
-                    if let choice = store.directorChoice, !store.isStreaming {
-                        DirectorChoicePanelView(choice: choice)
-                            .padding(.top, 6)
+                    .frame(minHeight: 240, maxHeight: wide ? 430 : 330)
+                    .onAppear { proxy.scrollTo("aiju-agent-bottom", anchor: .bottom) }
+                    .onChange(of: store.agentMessages.count) { _ in
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("aiju-agent-bottom", anchor: .bottom) }
+                    }
+                    .onChange(of: store.directorChoice?.title ?? "") { _ in
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("aiju-agent-bottom", anchor: .bottom) }
+                    }
+                    .onChange(of: store.isStreaming) { streaming in
+                        if !streaming { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("aiju-agent-bottom", anchor: .bottom) } }
                     }
                 }
-                .padding(.top, 6)
-                .padding(.bottom, 2)
             }
             .padding(.leading, 12)
             .padding(.trailing, 12)
@@ -1535,6 +1552,7 @@ struct CreationStudioCardView: View {
                     passedMessage: n == 0 ? "分镜检查通过 · 0 条问题" : ""
                 )
             }
+            AijuCharacterCardView()
             Text("从文稿生成分镜")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(AijuTheme.text)
@@ -1562,6 +1580,20 @@ struct CreationStudioCardView: View {
             Text("专业分镜按量扣积分，失败自动退；不可用时自动用本地拆分。" + (shotCount > 0 ? " 当前已有 \(shotCount) 条分镜。" : ""))
                 .font(.system(size: 11))
                 .foregroundColor(AijuTheme.textSecondary)
+            Button {
+                store.openLongVideoFromCurrentProject()
+            } label: {
+                Text("导出视频")
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(AijuTheme.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.isLoggedIn)
+            .opacity(store.isLoggedIn ? 1 : 0.45)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2110,26 +2142,13 @@ struct CharactersTabView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Button("从剧本提取角色") { store.regenerateCharacters() }
-                    .buttonStyle(AijuOutlineButtonStyle())
-                    .disabled(!store.isLoggedIn || (store.currentProject?.segments.isEmpty ?? true))
-                    .opacity(store.isLoggedIn && !(store.currentProject?.segments.isEmpty ?? true) ? 1 : 0.45)
-                Button("+ 角色") { store.addCharacter() }
-                    .buttonStyle(AijuOutlineButtonStyle())
-                    .disabled(!store.isLoggedIn)
-                    .opacity(store.isLoggedIn ? 1 : 0.45)
-            }
             if !store.isLoggedIn {
                 GuestBannerView()
             }
-            if characters.isEmpty {
-                EmptyHintView(text: "还没有角色。生成剧本后会自动提取，也可以手动添加角色。")
-            } else {
-                ForEach(characters.indices, id: \.self) { index in
-                    let character = characters[index]
-                    CharacterEditorCard(index: index, characterID: character.id, canEdit: store.isLoggedIn)
-                }
+            AijuCharacterCardView()
+            if store.isLoggedIn {
+                Button("+ 添加人物") { store.addCharacter() }
+                    .buttonStyle(AijuOutlineButtonStyle())
             }
         }
     }
@@ -2226,6 +2245,20 @@ struct StoryboardTabView: View {
                 .buttonStyle(.plain)
                 .disabled(!store.isLoggedIn)
                 .opacity(store.isLoggedIn ? 1 : 0.45)
+                Button {
+                    store.openLongVideoFromCurrentProject()
+                } label: {
+                    Text("导出视频")
+                        .font(.system(size: 14, weight: .heavy))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(AijuTheme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .disabled(!store.isLoggedIn || shots.isEmpty)
+                .opacity(store.isLoggedIn && !shots.isEmpty ? 1 : 0.45)
             }
             if !store.isLoggedIn {
                 GuestBannerView()
@@ -2320,6 +2353,20 @@ struct VideoTabView: View {
                 .font(.system(size: 12))
                 .foregroundColor(AijuTheme.textSecondary)
             Button {
+                store.openLongVideoFromCurrentProject()
+            } label: {
+                Text("导出视频（进入剧情视频生成）")
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(AijuTheme.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.isLoggedIn)
+            .opacity(store.isLoggedIn ? 1 : 0.45)
+            Button {
                 store.generateVideo()
             } label: {
                 HStack(spacing: 6) {
@@ -2368,6 +2415,218 @@ struct VideoTabView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .aijuCard(color: .white, radius: 16)
+    }
+}
+
+struct AijuCharacterCardView: View {
+    @EnvironmentObject var store: StudioStore
+    @State private var pendingUploadID: UUID?
+    @State private var pickedItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var pendingRegen: CharacterProfile?
+
+    private var characters: [CharacterProfile] {
+        store.currentProject?.characters ?? []
+    }
+    private var missingPortrait: Bool {
+        characters.contains { $0.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    private var headerButtonText: String {
+        if store.characterImageBusy { return "生成中…" }
+        if characters.isEmpty { return "识别并生成人物图" }
+        if missingPortrait { return "生成人物图" }
+        return "重新生成人物图"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("人物")
+                    .font(.system(size: 19, weight: .heavy))
+                    .foregroundColor(Color(hex: "1D1D22"))
+                Spacer(minLength: 4)
+                Text("\(characters.count) 人")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Color(hex: "7C6F60"))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color(hex: "F7F2EA"))
+                    .overlay(Capsule().stroke(Color(hex: "E6DCCD"), lineWidth: 1))
+                    .clipShape(Capsule())
+                Button {
+                    store.generateCharacterImages(regenerateAll: true)
+                } label: {
+                    Text(headerButtonText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color(hex: "3F3931"))
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .background(Color(hex: "FFFDF9"))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "E5DCCB"), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!store.isLoggedIn || store.characterImageBusy)
+                .opacity(store.isLoggedIn && !store.characterImageBusy ? 1 : 0.55)
+            }
+            Text("点右上角「生成人物图」会按剧本里的每个人物各出一张；也可以点人物右侧「上传真人图」直接换成你的真人照片，导入长视频后直接使用。")
+                .font(.system(size: 13))
+                .lineSpacing(5)
+                .foregroundColor(Color(hex: "5F554A"))
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+            if store.characterImageBusy && !store.characterImageStatus.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.65)
+                    Text(store.characterImageStatus)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(hex: "5F554A"))
+                        .lineLimit(2)
+                }
+                .padding(.top, 4)
+            }
+            if characters.isEmpty {
+                Text(store.isLoggedIn ? "还没有识别到人物：可点右上角「识别并生成人物图」，或点下方「+ 添加人物」。" : "游客模式：登录后可识别并生成人物图。")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(hex: "5F554A"))
+                    .padding(.top, 10)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(characters) { c in
+                        characterRow(c)
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color(hex: "E5E7EB"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .photosPicker(isPresented: $showPhotoPicker, selection: $pickedItem, matching: .images)
+        .onChange(of: pickedItem) { item in
+            guard let item = item else { return }
+            let targetID = pendingUploadID
+            pickedItem = nil
+            pendingUploadID = nil
+            Task { @MainActor in
+                guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
+                    store.showToast("读取图片失败")
+                    return
+                }
+                guard let target = store.currentProject?.characters.first(where: { $0.id == targetID }) else { return }
+                let types = item.supportedContentTypes
+                let mime = types.first?.preferredMIMEType ?? "image/jpeg"
+                let ext = types.first?.preferredFilenameExtension ?? "jpg"
+                let safe = (target.name.isEmpty ? "char" : target.name).replacingOccurrences(of: "/", with: "_")
+                store.uploadCharacterImage(target, data: data, fileName: "\(safe)_\(rfMs()).\(ext)", mime: mime)
+            }
+        }
+        .alert("重新生成人物图", isPresented: Binding(
+            get: { pendingRegen != nil },
+            set: { if !$0 { pendingRegen = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingRegen = nil }
+            Button("继续重新生成") {
+                let target = pendingRegen
+                pendingRegen = nil
+                if let target = target { store.regenerateCharacterImage(target) }
+            }
+        } message: {
+            Text("「\((pendingRegen?.name ?? "").isEmpty ? "人物" : pendingRegen?.name ?? "")」已固定，重新生成会替换当前图片但继续保持固定，继续？")
+        }
+    }
+
+    @ViewBuilder
+    private func avatarView(_ c: CharacterProfile) -> some View {
+        let urlStr = c.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !urlStr.isEmpty, let url = URL(string: rfResolve(urlStr)) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Text(String(c.name.prefix(1)))
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(Color(hex: "A1988B"))
+                }
+            }
+        } else {
+            Text(String(c.name.prefix(1)))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(Color(hex: "A1988B"))
+        }
+    }
+
+    private func characterRow(_ c: CharacterProfile) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            avatarView(c)
+                .frame(width: 60, height: 60)
+                .background(Color(hex: "F3EEE5"))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .lastTextBaseline, spacing: 0) {
+                    Text(c.name.isEmpty ? "人物" : c.name)
+                        .font(.system(size: 16, weight: .heavy))
+                        .foregroundColor(Color(hex: "1D1D22"))
+                    if !c.persona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(" · " + c.persona)
+                            .font(.system(size: 13.5))
+                            .foregroundColor(Color(hex: "4B4136"))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                if !c.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(c.appearance)
+                        .font(.system(size: 13.5))
+                        .lineSpacing(4)
+                        .foregroundColor(Color(hex: "4B4136"))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+                HStack(spacing: 7) {
+                    actionButton(c.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "上传真人图" : "替换真人图",
+                                 enabled: store.isLoggedIn && !store.characterImageBusy) {
+                        pendingUploadID = c.id
+                        showPhotoPicker = true
+                    }
+                    actionButton(c.fixed ? "已固定" : "固定",
+                                 enabled: store.isLoggedIn && !store.characterImageBusy && !c.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        store.toggleCharacterFixed(c)
+                    }
+                    actionButton("重新生成", enabled: store.isLoggedIn && !store.characterImageBusy) {
+                        if c.fixed && !c.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            pendingRegen = c
+                        } else {
+                            store.regenerateCharacterImage(c)
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func actionButton(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(Color(hex: "3F3931"))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .background(Color(hex: "FFFDF9"))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "E5DCCB"), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.55)
     }
 }
 
