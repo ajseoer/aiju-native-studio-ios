@@ -110,7 +110,15 @@ final class AppUiConfigStore: ObservableObject {
         guard let p = page(key) else { return nil }
         if (p["hidden"] as? Bool) == true { return nil }
         if (p["admin_only"] as? Bool) == true && !isAdmin { return nil }
-        let want = (p["override_native"] as? Bool ?? false) || (p["override"] as? Bool ?? false)
+        if let platform = p["platform"] as? String {
+            let pl = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !pl.isEmpty && pl != "ios" && pl != "all" && pl != "both" { return nil }
+        }
+        if let platforms = p["platforms"] as? [String] {
+            let pls = platforms.map { $0.lowercased() }
+            if !pls.isEmpty && !pls.contains("ios") && !pls.contains("all") && !pls.contains("both") { return nil }
+        }
+        let want = (p["override_native"] as? Bool ?? false) || (p["override"] as? Bool ?? false) || (p["override_ios"] as? Bool ?? false)
         if !want { return nil }
         if let minIos = intValue(p["min_ios_build"]), minIos > 0 {
             let cur = Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0") ?? 0
