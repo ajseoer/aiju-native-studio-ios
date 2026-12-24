@@ -15,11 +15,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiju.studio.ios
         PRODUCT_NAME: AijuStudio
-        MARKETING_VERSION: 1.2.31
-        CURRENT_PROJECT_VERSION: 38
+        MARKETING_VERSION: 1.2.32
+        CURRENT_PROJECT_VERSION: 39
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: 爱剧AI
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录制音色样本，完成 AI 翻唱音色克隆"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录制音色样本、语音输入及网页端录音功能"
+        INFOPLIST_KEY_NSCameraUsageDescription: "用于网页端拍照上传人物图或视频素材"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "用于网页端上传图片或视频素材"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
