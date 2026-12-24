@@ -136,6 +136,9 @@ struct FeatureScreenView: View {
                 DynamicConfigPage(
                     pageKey: feature,
                     onBack: onBack,
+                    onHome: onHome,
+                    onNewProject: onNewProject,
+                    onOpenTab: onOpenTab,
                     onNavigate: onNavigate,
                     onShowLogin: onShowLogin
                 )
