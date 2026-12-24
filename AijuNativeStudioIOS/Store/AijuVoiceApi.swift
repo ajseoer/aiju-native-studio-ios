@@ -360,6 +360,19 @@ final class AijuVoiceApi {
         try await requestJSON("/api/admin/models", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
     }
 
+    func appUiConfig() async throws -> [String: Any] {
+        try await requestJSON("/api/app/ui-config", query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: false)
+    }
+
+    /// SDUI 动态页面通用接口调用：支持 GET/POST/PUT/DELETE，自动带登录令牌。
+    func sduiRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = (clean.hasPrefix("/") || clean.hasPrefix("http://") || clean.hasPrefix("https://")) ? clean : "/" + clean
+        let m = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let useMethod = m.isEmpty ? "GET" : m
+        return try await requestJSON(p, method: useMethod, body: (useMethod == "GET" || useMethod == "HEAD") ? nil : (body ?? [:]), auth: true)
+    }
+
     func fetchRuleLibrary(path: String) async throws -> [String: Any] {
         try await requestJSON(path, query: ["t": String(Int(Date().timeIntervalSince1970 * 1000))], auth: true)
     }
