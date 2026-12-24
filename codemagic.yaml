@@ -1,0 +1,44 @@
+workflows:
+  ios-unsigned:
+    name: iOS Unsigned Build
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "AijuNativeStudioIOS.xcodeproj"
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen || brew upgrade xcodegen
+      - name: Generate Xcode project
+        script: |
+          xcodegen generate
+      - name: Build unsigned app
+        script: |
+          set -o pipefail
+          xcodebuild \
+            -project AijuNativeStudioIOS.xcodeproj \
+            -scheme AijuNativeStudioIOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          set -e
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "APP_PATH=$APP_PATH"
+          test -n "$APP_PATH"
+          rm -rf Payload AijuStudio-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -q -r AijuStudio-unsigned.ipa Payload
+          ls -lh AijuStudio-unsigned.ipa
+    artifacts:
+      - AijuStudio-unsigned.ipa
+      - build/Build/Products/Release-iphoneos/*.app
