@@ -12,6 +12,20 @@ struct WebShellView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        // 首次升级到网页壳时迁移老原生 APP 的登录 token 到网页 localStorage，避免重新登录。
+        let defaults = UserDefaults.standard
+        let oldToken = (defaults.string(forKey: "aiju_auth_token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let migrated = defaults.bool(forKey: "aiju_ios_web_shell_token_migrated")
+        if !migrated && !oldToken.isEmpty {
+            defaults.set(true, forKey: "aiju_ios_web_shell_token_migrated")
+            let escaped = oldToken
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            let js = "try{if(!localStorage.getItem('aiju_auth_token')){localStorage.setItem('aiju_auth_token','\(escaped)');document.cookie='aiju_session='+encodeURIComponent('\(escaped)')+'; path=/; secure; SameSite=Lax';}}catch(e){}"
+            config.userContentController.addUserScript(
+                WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            )
+        }
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator

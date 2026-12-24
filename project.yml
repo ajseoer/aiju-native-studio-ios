@@ -15,8 +15,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiju.studio.ios
         PRODUCT_NAME: AijuStudio
-        MARKETING_VERSION: 1.2.29
-        CURRENT_PROJECT_VERSION: 36
+        MARKETING_VERSION: 1.2.30
+        CURRENT_PROJECT_VERSION: 37
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: 爱剧AI
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录制音色样本、语音输入及网页端录音功能"
