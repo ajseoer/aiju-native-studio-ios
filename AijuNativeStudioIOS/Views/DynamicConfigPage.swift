@@ -72,6 +72,26 @@ private func sduiJsonString(_ obj: Any) -> String {
     return String(describing: obj)
 }
 
+private func sduiInterpolateItem(_ item: [String: Any], state: [String: String]) -> [String: Any] {
+    var tmp: [String: Any] = [:]
+    for (k, v) in item {
+        if let s = v as? String { tmp[k] = sduiInterpolate(s, state: state) }
+        else { tmp[k] = v }
+    }
+    if tmp["action"] == nil && tmp["url"] != nil { tmp["action"] = "url" }
+    return tmp
+}
+
+private func sduiResolveItemAction(node: [String: Any], item: [String: Any], state: [String: String], model: SduiModel) -> [String: Any]? {
+    if let tmpl = node["item_action"] as? [String: Any] {
+        return model.resolveObject(tmpl, state: state)
+    }
+    if item["action"] != nil || item["url"] != nil {
+        return sduiInterpolateItem(item, state: state)
+    }
+    return nil
+}
+
 private func sduiExtractArray(_ res: [String: Any], dataPath: String) -> [[String: Any]] {
     if !dataPath.isEmpty {
         var cur: Any? = res
@@ -215,7 +235,11 @@ final class SduiModel: ObservableObject {
             UIPasteboard.general.string = target.isEmpty ? message : target
             showToast("已复制")
         case "url", "open_url":
-            if let u = URL(string: target) { UIApplication.shared.open(u) }
+            if let u = URL(string: target) {
+                Task { @MainActor in
+                    UIApplication.shared.open(u, options: [:], completionHandler: nil)
+                }
+            }
         case "refresh_config":
             AppUiConfigStore.shared.refreshNow()
             showToast("已请求最新配置")
@@ -956,18 +980,7 @@ private struct SduiPagedListView: View {
                     let subTpl = sduiStr(node, "subtitle_template", "{{subtitle}}")
                     let itemTitle = sduiInterpolate(titleTpl, state: st).trimmingCharacters(in: .whitespacesAndNewlines)
                     let itemSub = sduiInterpolate(subTpl, state: st).trimmingCharacters(in: .whitespacesAndNewlines)
-                    var actionObj: [String: Any]? = nil
-                    if let tmpl = node["item_action"] as? [String: Any] {
-                        actionObj = model.resolveObject(tmpl, state: st)
-                    } else if item["action"] != nil || item["url"] != nil {
-                        var tmp: [String: Any] = [:]
-                        for (k, v) in item {
-                            if let s = v as? String { tmp[k] = sduiInterpolate(s, state: st) }
-                            else { tmp[k] = v }
-                        }
-                        if tmp["action"] == nil && tmp["url"] != nil { tmp["action"] = "url" }
-                        actionObj = tmp
-                    }
+                    let actionObj = sduiResolveItemAction(node: node, item: item, state: st, model: model)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(itemTitle.isEmpty ? "第 \(start + idx + 1) 项" : itemTitle)
                             .font(.system(size: 13, weight: .semibold)).foregroundColor(AijuTheme.text)
