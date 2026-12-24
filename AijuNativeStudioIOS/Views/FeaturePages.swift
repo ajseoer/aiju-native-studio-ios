@@ -162,6 +162,13 @@ struct FeatureScreenView: View {
                 RealLiveFeatureView(onBack: onBack, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "AI视频工坊":
                 VideoStudioFeatureView(onBack: onBack, onOpenTab: onOpenTab, onOpenFeature: onNavigate)
+            case "剧情视频":
+                LongVideoFeatureView(
+                    onBack: { onNavigate("AI视频工坊") },
+                    onNewProject: onNewProject,
+                    onShowLogin: onShowLogin,
+                    onOpenHome: onHome
+                )
             case "图生视频":
                 RealI2vFeatureView(onBack: { onNavigate("AI视频工坊") }, onNewProject: onNewProject, onShowLogin: onShowLogin)
             case "商家带货视频":
