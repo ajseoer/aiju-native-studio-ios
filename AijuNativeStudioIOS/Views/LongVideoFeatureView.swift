@@ -68,7 +68,7 @@ final class LongVideoDraftStore: ObservableObject {
 
     func writePitch() {
         if busy { return }
-        if !api.hasToken() {
+        if !api.hasToken {
             toast("请先登录后使用剧情视频")
             return
         }
@@ -130,7 +130,7 @@ final class LongVideoDraftStore: ObservableObject {
 
     func generatePlan() {
         if busy { return }
-        if !api.hasToken() {
+        if !api.hasToken {
             toast("请先登录后生成分镜脚本")
             return
         }
@@ -235,7 +235,7 @@ final class LongVideoDraftStore: ObservableObject {
 
     func generateAll() {
         if busy { return }
-        if !api.hasToken() {
+        if !api.hasToken {
             toast("请先登录后生成视频")
             return
         }
