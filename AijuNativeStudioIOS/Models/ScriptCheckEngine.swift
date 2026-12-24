@@ -21,7 +21,7 @@ enum ScriptCheckEngine {
     private static let speakerLineRegex = try! NSRegularExpression(pattern: "^([^：:]{1,10})[：:]\\s*<d>")
     private static let quoteLineRegex = try! NSRegularExpression(pattern: "^[^：:]{1,10}[：:]\\s*[「“\"]")
     private static let transitionRegex = try! NSRegularExpression(pattern: "走进|走出|进入|进到|来到|回到|赶到|冲到|冲出|冲进|跑进|跑出|迈进|跨进|带进|带到|推到|推开|推门|拉门|拉进|拉到|穿过|走到|走向|转身|离开|上楼|下楼|坐下|站起")
-    private static let vagueSceneRegex = try! NSRegularExpression(pattern: "同场景|同一场景|同上|同前|未移动|不变|冷白光不变|光线不变|灯光不变")
+    private static let vagueSceneRegex = try! NSRegularExpression(pattern: "同场景|同一场景|同上|同前|未移动|不变")
     private static let dialogueTagRegex = try! NSRegularExpression(pattern: "<d>([\\s\\S]*?)</d>")
     private static let scenePrefixRegex = try! NSRegularExpression(pattern: "^(?:场景|地点|空间)[：:]\\s*")
     private static let whitespaceRegex = try! NSRegularExpression(pattern: "\\s+")
@@ -57,7 +57,7 @@ enum ScriptCheckEngine {
         return ns.substring(to: m.range.location)
     }
 
-    static func check(script: String, characterNames: [String] = []) -> ScriptCheckReport {
+    static func check(script: String, characterNames: [String] = [], totalSeconds: Int = 135) -> ScriptCheckReport {
         let raw = script.replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty {
@@ -85,6 +85,10 @@ enum ScriptCheckEngine {
                 text = ""
             }
             segs.append(Seg(no: no, text: text))
+        }
+        let wantN = max(1, Int((Double(totalSeconds) / 45.0).rounded()))
+        if !segs.isEmpty && segs.count != wantN {
+            hard.append("段数 \(segs.count) 与项目 \(wantN * 45) 秒需要 \(wantN) 段不一致")
         }
 
         for sg in segs {

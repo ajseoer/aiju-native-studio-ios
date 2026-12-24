@@ -1377,11 +1377,49 @@ final class StudioStore: ObservableObject {
         }
     }
 
+    private func jsonStringArray(_ value: Any?) -> [String] {
+        let arr = (value as? [Any]) ?? []
+        return arr.map { String(describing: $0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// 与 Android/网页端一致：优先调用网页端同款后端剧本检查接口，失败或离线时使用本地同规则引擎。
+    private func checkScriptByServerOrLocal(text: String, names: [String], total: Int) async -> ScriptCheckReport {
+        let expectedTotal = PromptLibrary.durations.contains(total) ? total : PromptLibrary.defaultTotalSeconds
+        let local = ScriptCheckEngine.check(script: text, characterNames: names, totalSeconds: expectedTotal)
+        guard isLoggedIn, voiceApi.hasToken, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return local }
+        do {
+            let cleanNames = names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let payload: [String: Any] = [
+                "text": text,
+                "total": expectedTotal,
+                "characters": cleanNames
+            ]
+            let res = try await voiceApi.scriptCheck(payload: payload)
+            guard let rep = res["report"] as? [String: Any] else { return local }
+            let stats = (rep["stats"] as? [String: Any]) ?? [:]
+            let segs = rfInt(stats, "segments")
+            let dlgs = rfInt(stats, "dialogues")
+            return ScriptCheckReport(
+                hard: jsonStringArray(rep["hard"]),
+                issues: jsonStringArray(rep["issues"]),
+                warnings: jsonStringArray(rep["warnings"]),
+                segments: segs > 0 ? segs : local.segments,
+                dialogues: dlgs > 0 ? dlgs : local.dialogues
+            )
+        } catch {
+            return local
+        }
+    }
+
     func checkScriptWithRules() async -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
         let script = documentPlainText(for: current)
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["当前项目还没有剧本内容"] }
-        let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
+        let report = await checkScriptByServerOrLocal(
+            text: script,
+            names: current.characters.map { $0.name },
+            total: current.total
+        )
         let issues = report.all
         var lines: [String] = []
         let count = report.hard.count + report.issues.count
@@ -1443,7 +1481,7 @@ final class StudioStore: ObservableObject {
         guard let current = currentProject else { return ["未选择项目"] }
         let script = documentPlainText(for: current)
         if script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return ["当前项目还没有剧本内容"] }
-        return ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name }).all
+        return ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name }, totalSeconds: current.total).all
     }
 
     /// 对齐安卓 autoGitRuleLoop：导入/新建/Agent 生成/重新分镜后自动本地检查 → 规则检索 → 回写服务端。
@@ -1469,7 +1507,7 @@ final class StudioStore: ObservableObject {
         guard let current = projects.first(where: { $0.id == projectId }) else { return }
         let script = documentPlainText(for: current).trimmingCharacters(in: .whitespacesAndNewlines)
         if !script.isEmpty {
-            let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
+            let report = await checkScriptByServerOrLocal(text: script, names: current.characters.map { $0.name }, total: current.total)
             if !report.all.isEmpty {
                 _ = await syncGithubRulesForIssues(issues: report.all, projectId: projectId, storyboard: false)
             }
@@ -2291,13 +2329,13 @@ final class StudioStore: ObservableObject {
 
     private func repairEpisodeHardRules(reply: String, names: [String], ep: Int) async -> String {
         var best = reply
-        var bestIssues = ScriptCheckEngine.check(script: reply, characterNames: names).hard
+        var bestIssues = await checkScriptByServerOrLocal(text: reply, names: names, total: directorTotal).hard
         if bestIssues.isEmpty { return best }
         for round in 1...3 {
             if bestIssues.isEmpty { break }
             directorProgress = "检测到文稿格式/一致性问题，正在自动修复（\(round)/3）…"
             guard let fixed = try? await directorAssistantRequest(buildRepairInstruction(issues: bestIssues, reply: best, ep: ep)), !fixed.isEmpty else { break }
-            let newIssues = ScriptCheckEngine.check(script: fixed, characterNames: names).hard
+            let newIssues = await checkScriptByServerOrLocal(text: fixed, names: names, total: directorTotal).hard
             if newIssues.count < bestIssues.count {
                 best = fixed
                 bestIssues = newIssues
@@ -2354,7 +2392,7 @@ final class StudioStore: ObservableObject {
                 projects[index].total = directorTotal
                 projects[index].updatedAt = Date()
                 saveProjects()
-                let report = ScriptCheckEngine.check(script: reply, characterNames: chars.map { $0.name })
+                let report = await checkScriptByServerOrLocal(text: reply, names: chars.map { $0.name }, total: directorTotal)
                 var lines: [String] = []
                 let count = report.hard.count + report.issues.count
                 lines.append(count == 0 ? "✓ 剧本检查通过：0 条问题（\(report.segments) 段 · \(report.dialogues) 句台词）" : "剧本检查发现 \(count) 条问题（\(report.segments) 段 · \(report.dialogues) 句台词）")

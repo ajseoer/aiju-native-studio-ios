@@ -396,6 +396,14 @@ final class AijuVoiceApi {
         ], auth: true)
     }
 
+    func scriptCheck(payload: [String: Any]) async throws -> [String: Any] {
+        try await requestJSON("/api/aiju/script-check", method: "POST", body: payload, auth: true)
+    }
+
+    func storyboardCheck(payload: [String: Any]) async throws -> [String: Any] {
+        try await requestJSON("/api/aiju/storyboard-check", method: "POST", body: payload, auth: true)
+    }
+
     func deleteProjectFiles(kind: String, projectId: String) async throws -> [String: Any] {
         try await requestJSON("/api/project/files/delete", method: "POST", body: [
             "kind": kind, "project_id": projectId

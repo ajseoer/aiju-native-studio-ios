@@ -1378,6 +1378,19 @@ struct CreationStudioCardView: View {
         if sb.keepDialogue { parts.append("保留台词") }
         return parts.joined(separator: " · ")
     }
+    private var liveScriptIssues: Int? {
+        guard !documentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let p = store.currentProject
+        return ScriptCheckEngine.check(
+            script: documentText,
+            characterNames: (p?.characters ?? []).map { $0.name },
+            totalSeconds: p?.total ?? PromptLibrary.defaultTotalSeconds
+        ).all.count
+    }
+    private var liveStoryboardIssues: Int? {
+        guard let shots = store.currentProject?.shots, !shots.isEmpty else { return nil }
+        return StoryboardCheckEngine.check(shots).count
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -1508,6 +1521,20 @@ struct CreationStudioCardView: View {
 
     private var planTab: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let n = liveScriptIssues {
+                AijuCheckProgressBar(
+                    kind: "script",
+                    issueCount: n,
+                    passedMessage: n == 0 ? "剧本检查通过 · 0 条问题" : ""
+                )
+            }
+            if let n = liveStoryboardIssues {
+                AijuCheckProgressBar(
+                    kind: "storyboard",
+                    issueCount: n,
+                    passedMessage: n == 0 ? "分镜检查通过 · 0 条问题" : ""
+                )
+            }
             Text("从文稿生成分镜")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(AijuTheme.text)
@@ -1881,6 +1908,117 @@ struct CreationStudioCardView: View {
     }
 }
 
+struct AijuCheckProgressBar: View {
+    let kind: String
+    let issueCount: Int?
+    let passedMessage: String
+    var autoFixing: Bool = false
+
+    private var label: String { kind == "storyboard" ? "分镜" : "剧本" }
+    private var passed: Bool { !passedMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasWarn: Bool { !passed && !autoFixing && (issueCount ?? 0) > 0 }
+    private var idle: Bool { !passed && !autoFixing && !hasWarn }
+    private var passFinal: Bool { passed || (idle && issueCount == 0) }
+
+    private var bg: Color {
+        if passFinal { return Color(hex: "F0FDF4") }
+        if autoFixing { return Color(hex: "FFF7ED") }
+        return Color(hex: "FFFBEB")
+    }
+    private var borderColor: Color {
+        if passFinal { return Color(hex: "16A34A").opacity(0.28) }
+        if autoFixing { return Color(hex: "EA580C").opacity(0.28) }
+        return Color(hex: "CA8A04").opacity(0.26)
+    }
+    private var fg: Color {
+        if passFinal { return Color(hex: "166534") }
+        if autoFixing { return Color(hex: "9A3412") }
+        return Color(hex: "92400E")
+    }
+    private var dotColor: Color {
+        if passFinal { return Color(hex: "22C55E") }
+        if autoFixing { return Color(hex: "F97316") }
+        return Color(hex: "F59E0B")
+    }
+    private var dotHalo: Color {
+        if passFinal { return Color(hex: "22C55E").opacity(0.15) }
+        if autoFixing { return Color(hex: "F97316").opacity(0.16) }
+        return Color.clear
+    }
+    private var badgeBg: Color {
+        if passFinal { return Color(hex: "DCFCE7") }
+        if autoFixing { return Color(hex: "FFEDD5") }
+        return Color(hex: "FEF3C7")
+    }
+    private var fillStart: Color {
+        if passFinal { return Color(hex: "16A34A") }
+        if autoFixing { return Color(hex: "F97316") }
+        return Color(hex: "F59E0B")
+    }
+    private var fillEnd: Color {
+        if passFinal { return Color(hex: "22C55E") }
+        if autoFixing { return Color(hex: "FB923C") }
+        return Color(hex: "FBBF24")
+    }
+    private var title: String {
+        if passFinal { return "\(label)检查通过 · 0 条问题" }
+        if autoFixing { return "\(label)检查修复中…" }
+        if hasWarn { return "\(label)检查：\(issueCount ?? 0) 条问题待修复" }
+        return "\(label)检查：待检查"
+    }
+    private var badge: String {
+        if passFinal { return "已通过" }
+        if autoFixing { return "修复中" }
+        if hasWarn { return "待修复" }
+        return "待检查"
+    }
+    private var fraction: CGFloat {
+        if passFinal { return 1 }
+        if autoFixing { return 0.55 }
+        if hasWarn { return 0.35 }
+        return 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                ZStack {
+                    Circle().fill(dotHalo).frame(width: 14, height: 14)
+                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                }
+                Text(title)
+                    .font(.system(size: 12.5, weight: .black))
+                    .foregroundColor(fg)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(badge)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(fg)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(badgeBg)
+                    .clipShape(Capsule())
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(hex: "78716C").opacity(0.14))
+                    if fraction > 0 {
+                        Capsule()
+                            .fill(LinearGradient(colors: [fillStart, fillEnd], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(0, geo.size.width * fraction))
+                    }
+                }
+            }
+            .frame(height: 6)
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(bg)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
 struct SegmentEditorCard: View {
     @EnvironmentObject var store: StudioStore
     let index: Int
@@ -2055,6 +2193,10 @@ struct StoryboardTabView: View {
     private var shots: [StoryboardShot] {
         store.currentProject?.shots ?? []
     }
+    private var storyboardIssueCount: Int? {
+        guard !shots.isEmpty else { return nil }
+        return StoryboardCheckEngine.check(shots).count
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -2087,6 +2229,13 @@ struct StoryboardTabView: View {
             }
             if !store.isLoggedIn {
                 GuestBannerView()
+            }
+            if let n = storyboardIssueCount {
+                AijuCheckProgressBar(
+                    kind: "storyboard",
+                    issueCount: n,
+                    passedMessage: n == 0 ? "分镜检查通过 · 0 条问题" : ""
+                )
             }
             if shots.isEmpty {
                 EmptyHintView(text: "还没有分镜。可以点击「从剧本生成分镜」或手动添加。")
