@@ -121,6 +121,7 @@ struct InfoNoteCardView: View {
 
 struct FeatureScreenView: View {
     @EnvironmentObject var store: StudioStore
+    @ObservedObject private var uiConfig = AppUiConfigStore.shared
     let feature: String
     let onBack: () -> Void
     let onHome: () -> Void
@@ -131,6 +132,14 @@ struct FeatureScreenView: View {
 
     var body: some View {
         Group {
+            if uiConfig.overridePage(feature, isAdmin: store.isAdmin) != nil {
+                DynamicConfigPage(
+                    pageKey: feature,
+                    onBack: onBack,
+                    onNavigate: onNavigate,
+                    onShowLogin: onShowLogin
+                )
+            } else {
             switch feature {
             case "项目管理":
                 ProjectsFeatureView(onBack: onBack, onNewProject: onNewProject, onProjectSelected: onHome)
@@ -168,6 +177,7 @@ struct FeatureScreenView: View {
                         .padding(12)
                 }
                 .background(AijuTheme.bg)
+            }
             }
         }
     }
