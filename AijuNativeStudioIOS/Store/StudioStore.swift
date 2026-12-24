@@ -82,7 +82,6 @@ final class StudioStore: ObservableObject {
     private let agentRulesCacheKey = "aiju_ios_git_agent_rules_v1"
     private let storyboardRulesCacheKey = "aiju_ios_git_storyboard_rules_v1"
     private let styleLibraryCacheKey = "aiju_ios_style_library_v1"
-    private var lastLocalCloudWriteAt: Double = 0
 
     static let sampleVideoURL = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 
@@ -95,7 +94,7 @@ final class StudioStore: ObservableObject {
         loadProjects()
         cloudRestoring = false
         Task { await loadHomeBanner() }
-        Task { await startRealtimeSyncLoop() }
+        // iOS 独立运行：不在前台轮询网页端变更，网页端修改不会自动同步调整 APP。
         if isLoggedIn {
             Task {
                 await refreshRuleLibraries()
@@ -231,7 +230,6 @@ final class StudioStore: ObservableObject {
             }
             if let d = try? JSONSerialization.data(withJSONObject: next), let s = String(data: d, encoding: .utf8) {
                 _ = try? await voiceApi.userDataSave(data: ["aiju_drama_projects": s])
-                lastLocalCloudWriteAt = Date().timeIntervalSince1970 * 1000
             }
         } catch {}
     }
@@ -488,78 +486,6 @@ final class StudioStore: ObservableObject {
             if x != y { return x > y }
         }
         return false
-    }
-
-    private func startRealtimeSyncLoop() async {
-        try? await Task.sleep(nanoseconds: 3_500_000_000)
-        while !Task.isCancelled {
-            await pollRealtimeSync()
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-    }
-
-    private func syncSig(_ obj: Any?) -> String {
-        guard let o = obj as? [String: Any] else { return "" }
-        let m = (o["mtime"] as? NSNumber)?.int64Value ?? 0
-        let s = (o["size"] as? NSNumber)?.int64Value ?? 0
-        return "\(m):\(s)"
-    }
-
-    private func realtimeChanged(key: String, value: String, triggerOnFirst: Bool) -> Bool {
-        if value.isEmpty { return false }
-        let old = defaults.string(forKey: key) ?? ""
-        if old == value { return false }
-        defaults.set(value, forKey: key)
-        return !old.isEmpty || triggerOnFirst
-    }
-
-    private func syncWalletSnapshot(_ wallet: [String: Any]) {
-        memberWallet = wallet
-        let expire = (wallet["member_expire"] as? NSNumber)?.doubleValue ?? 0
-        let admin = (wallet["is_admin"] as? Bool) ?? false
-        let free = (wallet["is_free"] as? Bool) ?? false
-        isMember = admin || free || expire > Date().timeIntervalSince1970
-        defaults.set(isMember, forKey: "aiju_ios_member")
-    }
-
-    func pollRealtimeSync() async {
-        guard isLoggedIn, voiceApi.hasToken else { return }
-        guard let st = try? await voiceApi.syncStatus(), (st["success"] as? Bool) != false else { return }
-        let rules = st["rules"] as? [String: Any] ?? [:]
-        let needAgent = realtimeChanged(key: "aiju_ios_sync_agent", value: syncSig(rules["agent"]), triggerOnFirst: true)
-        let needStory = realtimeChanged(key: "aiju_ios_sync_storyboard", value: syncSig(rules["storyboard"]), triggerOnFirst: true)
-        let needStyle = realtimeChanged(key: "aiju_ios_sync_style", value: syncSig(rules["style"]), triggerOnFirst: true)
-        let needAds = realtimeChanged(key: "aiju_ios_sync_ads", value: syncSig(st["ads"]), triggerOnFirst: true)
-        if needAgent || needStory || needStyle {
-            await refreshRuleLibraries()
-        }
-        if needAds {
-            await loadHomeBanner()
-        }
-        if let ud = st["user_data"] as? [String: Any] {
-            let at = (ud["updated_at"] as? NSNumber)?.int64Value ?? 0
-            if at > 0 {
-                let oldVal = (defaults.object(forKey: "aiju_ios_sync_user_data_at") as? NSNumber)?.int64Value ?? 0
-                if oldVal != at {
-                    defaults.set(NSNumber(value: at), forKey: "aiju_ios_sync_user_data_at")
-                    let recentOwn = Date().timeIntervalSince1970 * 1000 - lastLocalCloudWriteAt < 4000
-                    if oldVal > 0 && !recentOwn && !isStreaming {
-                        await restoreProjectsFromCloud()
-                    }
-                }
-            }
-        }
-        if let wallet = st["wallet"] as? [String: Any] {
-            let data = try? JSONSerialization.data(withJSONObject: wallet, options: [.sortedKeys])
-            let sig = String(data: data ?? Data(), encoding: .utf8) ?? ""
-            if !sig.isEmpty {
-                let old = defaults.string(forKey: "aiju_ios_sync_wallet") ?? ""
-                if old != sig {
-                    defaults.set(sig, forKey: "aiju_ios_sync_wallet")
-                    if !old.isEmpty { syncWalletSnapshot(wallet) }
-                }
-            }
-        }
     }
 
     func pollWebUpdate() async {
