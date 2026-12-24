@@ -21,6 +21,33 @@ struct StoryboardShot: Identifiable, Codable, Equatable {
     var visualDescription: String
 }
 
+struct ScriptEpisode: Identifiable, Codable, Equatable {
+    var id: String
+    var no: Int
+    var title: String
+    var content: String
+    var updated: Int64
+    var words: Int { content.count }
+
+    enum CodingKeys: String, CodingKey {
+        case id, no, title, content, updated
+    }
+}
+
+struct EpisodeSettings: Codable, Equatable {
+    var genre: String = "都市短剧"
+    var ratio: String = "9:16"
+    var density: String = "standard"
+    var minSeconds: Int = 2
+    var keepDialogue: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case genre, ratio, density
+        case minSeconds = "min_seconds"
+        case keepDialogue = "keep_dialogue"
+    }
+}
+
 struct StudioProject: Identifiable, Codable, Equatable {
     var id: String
     var name: String
@@ -29,6 +56,73 @@ struct StudioProject: Identifiable, Codable, Equatable {
     var segments: [ScriptSegment]
     var characters: [CharacterProfile]
     var shots: [StoryboardShot]
+    var document: String
+    var episodes: [ScriptEpisode]
+    var currentEpisodeId: String
+    var sbOptions: EpisodeSettings
+    var style: String
+    var total: Int
+
+    init(
+        id: String,
+        name: String,
+        isDemo: Bool,
+        updatedAt: Date,
+        segments: [ScriptSegment],
+        characters: [CharacterProfile],
+        shots: [StoryboardShot],
+        document: String = "",
+        episodes: [ScriptEpisode] = [],
+        currentEpisodeId: String = "",
+        sbOptions: EpisodeSettings = EpisodeSettings(),
+        style: String = PromptLibrary.defaultStyle,
+        total: Int = PromptLibrary.defaultTotalSeconds
+    ) {
+        self.id = id
+        self.name = name
+        self.isDemo = isDemo
+        self.updatedAt = updatedAt
+        self.segments = segments
+        self.characters = characters
+        self.shots = shots
+        self.document = document
+        self.episodes = episodes
+        self.currentEpisodeId = currentEpisodeId
+        self.sbOptions = sbOptions
+        self.style = style
+        self.total = total
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, isDemo, updatedAt, segments, characters, shots
+        case document, episodes, currentEpisodeId, sbOptions, style, total
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        isDemo = try c.decodeIfPresent(Bool.self, forKey: .isDemo) ?? false
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        let decodedSegments = try c.decodeIfPresent([ScriptSegment].self, forKey: .segments) ?? []
+        segments = decodedSegments
+        characters = try c.decodeIfPresent([CharacterProfile].self, forKey: .characters) ?? []
+        shots = try c.decodeIfPresent([StoryboardShot].self, forKey: .shots) ?? []
+        let decodedDoc = try c.decodeIfPresent(String.self, forKey: .document) ?? ""
+        let fallbackDoc = decodedSegments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        document = decodedDoc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDoc : decodedDoc
+        var decodedEps = try c.decodeIfPresent([ScriptEpisode].self, forKey: .episodes) ?? []
+        if decodedEps.isEmpty {
+            let ms = Int64((updatedAt.timeIntervalSince1970 * 1000).rounded())
+            decodedEps = [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: document, updated: ms)]
+        }
+        episodes = decodedEps.sorted(by: { $0.no < $1.no })
+        let decodedCur = try c.decodeIfPresent(String.self, forKey: .currentEpisodeId) ?? ""
+        currentEpisodeId = episodes.contains(where: { $0.id == decodedCur }) ? decodedCur : (episodes.first?.id ?? "")
+        sbOptions = try c.decodeIfPresent(EpisodeSettings.self, forKey: .sbOptions) ?? EpisodeSettings()
+        style = try c.decodeIfPresent(String.self, forKey: .style) ?? PromptLibrary.defaultStyle
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? PromptLibrary.defaultTotalSeconds
+    }
 }
 
 struct AgentMessage: Identifiable, Equatable {

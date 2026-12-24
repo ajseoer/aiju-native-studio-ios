@@ -514,7 +514,7 @@ struct ProjectControlCardView: View {
     let onDeleteProject: () -> Void
 
     private var projectChars: Int {
-        (store.currentProject?.segments ?? []).reduce(0) { $0 + $1.content.count }
+        store.documentPlainText(for: store.currentProject).count
     }
 
     var body: some View {

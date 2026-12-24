@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 
 @MainActor
 final class StudioStore: ObservableObject {
@@ -76,6 +77,7 @@ final class StudioStore: ObservableObject {
     private var cloudSyncTask: Task<Void, Never>?
     private var cloudRestoring = false
     private var latestWebVersion = ""
+    private var cancellables = Set<AnyCancellable>()
     private let defaults = UserDefaults.standard
     private let selectedKey = "aiju_ios_selected_project"
     private let cloudVideoPrefix = "aiju_ios_cloud_video_"
@@ -93,6 +95,18 @@ final class StudioStore: ObservableObject {
         cloudRestoring = true
         loadProjects()
         cloudRestoring = false
+        if selectedProjectID != nil {
+            loadAgentStateForCurrentProject()
+        } else {
+            resetDirectorState()
+            ensureAgentGreeting()
+        }
+        objectWillChange
+            .debounce(for: .milliseconds(350), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.persistAgentState() }
+            }
+            .store(in: &cancellables)
         Task { await loadHomeBanner() }
         // iOS 独立运行：不在前台轮询网页端变更，网页端修改不会自动同步调整 APP。
         if isLoggedIn {
@@ -175,7 +189,17 @@ final class StudioStore: ObservableObject {
 
     private func projectToCloudJson(_ p: StudioProject) -> [String: Any] {
         let ordered = p.segments.sorted { $0.startSec < $1.startSec }
-        let script = ordered.map { $0.content }.joined(separator: "\n\n")
+        let joinedSegments = ordered.map { $0.content }.joined(separator: "\n\n")
+        let document = p.document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? joinedSegments : p.document
+        var eps = p.episodes.sorted { $0.no < $1.no }
+        if eps.isEmpty {
+            let ms = Int64((p.updatedAt.timeIntervalSince1970 * 1000).rounded())
+            eps = [ScriptEpisode(id: "ep_\(p.id)", no: 1, title: "第1集", content: document, updated: ms)]
+        }
+        let curID = eps.contains(where: { $0.id == p.currentEpisodeId }) ? p.currentEpisodeId : (eps.first?.id ?? "")
+        let epArr: [[String: Any]] = eps.map {
+            ["id": $0.id, "no": $0.no, "title": $0.title, "content": $0.content, "updated": $0.updated, "words": $0.content.count]
+        }
         let segArr: [[String: Any]] = ordered.map {
             ["startSec": $0.startSec, "endSec": $0.endSec, "content": $0.content]
         }
@@ -190,13 +214,21 @@ final class StudioStore: ObservableObject {
         }
         let totalSeg = ordered.reduce(0) { $0 + max(1, $1.endSec - $1.startSec) }
         let totalShot = p.shots.reduce(0) { $0 + max(1, $1.durationSec) }
-        let total = totalSeg > 0 ? totalSeg : (totalShot > 0 ? totalShot : 135)
+        let total = PromptLibrary.durations.contains(p.total) ? p.total : (totalSeg > 0 ? totalSeg : (totalShot > 0 ? totalShot : 135))
         let updated = Int64(p.updatedAt.timeIntervalSince1970 * 1000)
         let video = defaults.string(forKey: cloudVideoPrefix + p.id) ?? ""
+        let sb: [String: Any] = [
+            "genre": p.sbOptions.genre,
+            "ratio": p.sbOptions.ratio,
+            "density": p.sbOptions.density,
+            "min_seconds": p.sbOptions.minSeconds,
+            "keep_dialogue": p.sbOptions.keepDialogue
+        ]
         return [
             "id": p.id, "name": p.name, "display_name": p.name,
             "created": updated, "updated": updated, "nameLocked": true,
-            "document": script, "mode": "script", "total": total, "seg": 45, "style": "都市情感",
+            "document": document, "mode": "novel", "total": total, "seg": 45, "style": p.style,
+            "scriptEpisodes": epArr, "currentEpisodeId": curID, "sbOptions": sb,
             "plan": ["segments": planSegs, "builtAt": updated] as [String: Any],
             "app_segments": segArr, "app_characters": charArr, "app_shots": shotArr, "app_video": video
         ]
@@ -212,19 +244,29 @@ final class StudioStore: ObservableObject {
                let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
                 existing = arr
             }
+            if let pid = selectedProjectID, !pid.isEmpty, pid != DemoData.projectID {
+                persistAgentState(for: pid)
+            }
             var next: [[String: Any]] = []
             for p in projects where !p.isDemo {
                 var item = projectToCloudJson(p)
                 if let old = existing.first(where: { rfStr($0, "id") == p.id }) {
-                    for (k, v) in old where item[k] == nil { item[k] = v }
+                    for (k, v) in old where item[k] == nil {
+                        if !(v is NSNull) { item[k] = v }
+                    }
+                    if let mode = old["mode"], !(mode is NSNull) { item["mode"] = mode }
+                    if p.shots.isEmpty, let oldPlan = old["plan"], !(oldPlan is NSNull) {
+                        item["plan"] = oldPlan
+                    }
                 }
+                if let agent = agentStateForCloud(p.id) { item["app_agent"] = agent }
                 next.append(item)
             }
             for old in existing {
                 let id = rfStr(old, "id")
                 if id.isEmpty || next.contains(where: { rfStr($0, "id") == id }) { continue }
                 if next.count >= 30 { break }
-                if old.keys.contains("app_segments") || old.keys.contains("app_shots") || old.keys.contains("app_characters") {
+                if old.keys.contains("app_segments") || old.keys.contains("app_shots") || old.keys.contains("app_characters") || old.keys.contains("_director") || old.keys.contains("scriptEpisodes") {
                     next.append(old)
                 }
             }
@@ -250,34 +292,98 @@ final class StudioStore: ObservableObject {
                 let id = rfStr(o, "id")
                 if id.isEmpty || id == DemoData.projectID { continue }
                 let dr = o["_director"] as? [String: Any]
-                var webScript = rfStr(o, "document")
-                if webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let dr = dr {
-                    if let eps = dr["episodes"] as? [[String: Any]] {
-                        var bestNo = 0
-                        for e in eps {
-                            let no = (e["no"] as? NSNumber)?.intValue ?? Int(String(describing: e["no"] ?? 0)) ?? 0
-                            let tx = rfStr(e, "text")
-                            if !tx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && no >= bestNo {
-                                bestNo = no
-                                webScript = tx
-                            }
-                        }
+                var remoteEps: [ScriptEpisode] = []
+                if let rawEps = o["scriptEpisodes"] as? [[String: Any]] {
+                    for (idx, e) in rawEps.enumerated() {
+                        let noRaw = rfInt(e, "no")
+                        let no = noRaw > 0 ? noRaw : (idx + 1)
+                        let rawId = rfStr(e, "id")
+                        let epId = rawId.isEmpty ? "ep_\(id)_\(no)" : rawId
+                        let title = rfStr(e, "title").isEmpty ? "第\(no)集" : rfStr(e, "title")
+                        let content = (e["content"] as? String) ?? ""
+                        let up = (e["updated"] as? NSNumber)?.int64Value ?? 0
+                        remoteEps.append(ScriptEpisode(id: epId, no: no, title: title, content: content, updated: up))
                     }
-                    if webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { webScript = rfStr(dr, "script") }
                 }
-                let hasWebContent = !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (dr != nil && (
+                if remoteEps.isEmpty, let dr = dr, let drEps = dr["episodes"] as? [[String: Any]] {
+                    for (idx, e) in drEps.enumerated() {
+                        let noRaw = rfInt(e, "no")
+                        let no = noRaw > 0 ? noRaw : (idx + 1)
+                        let tx = rfStr(e, "text").isEmpty ? rfStr(e, "content") : rfStr(e, "text")
+                        if tx.isEmpty { continue }
+                        remoteEps.append(ScriptEpisode(id: "ep_\(id)_\(no)", no: no, title: "第\(no)集", content: tx, updated: 0))
+                    }
+                }
+                var webScript = rfStr(o, "document")
+                if webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let curRemote = rfStr(o, "currentEpisodeId")
+                    if let hit = remoteEps.first(where: { $0.id == curRemote }), !hit.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        webScript = hit.content
+                    } else if let last = remoteEps.sorted(by: { $0.no < $1.no }).last, !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        webScript = last.content
+                    } else if let dr = dr, !rfStr(dr, "script").isEmpty {
+                        webScript = rfStr(dr, "script")
+                    }
+                }
+                if remoteEps.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    remoteEps = [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: webScript, updated: Int64(rfMs()))]
+                }
+                if !remoteEps.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let curRemote = rfStr(o, "currentEpisodeId")
+                    let targetIdx = remoteEps.firstIndex(where: { $0.id == curRemote }) ?? 0
+                    if remoteEps[targetIdx].content != webScript {
+                        remoteEps[targetIdx].content = webScript
+                        remoteEps[targetIdx].updated = Int64(rfMs())
+                    }
+                }
+                remoteEps.sort(by: { $0.no < $1.no })
+                let curRemote = rfStr(o, "currentEpisodeId")
+                let chosenCurEp = remoteEps.contains(where: { $0.id == curRemote }) ? curRemote : (remoteEps.first?.id ?? "")
+                var settings = EpisodeSettings()
+                if let sb = o["sbOptions"] as? [String: Any] {
+                    if !rfStr(sb, "genre").isEmpty { settings.genre = rfStr(sb, "genre") }
+                    if !rfStr(sb, "ratio").isEmpty { settings.ratio = rfStr(sb, "ratio") }
+                    if !rfStr(sb, "density").isEmpty { settings.density = rfStr(sb, "density") }
+                    let minSec = rfInt(sb, "min_seconds")
+                    if minSec > 0 { settings.minSeconds = max(1, min(3, minSec)) }
+                    if sb["keep_dialogue"] != nil { settings.keepDialogue = rfBool(sb, "keep_dialogue") }
+                }
+                var remoteStyle = rfStr(o, "style")
+                if remoteStyle.isEmpty, let dr = dr { remoteStyle = rfStr(dr, "style") }
+                if remoteStyle.isEmpty { remoteStyle = PromptLibrary.defaultStyle }
+                var remoteTotal = rfInt(o, "total", "total_seconds")
+                if remoteTotal <= 0, let dr = dr { remoteTotal = rfInt(dr, "total") }
+                if remoteTotal <= 0 { remoteTotal = PromptLibrary.defaultTotalSeconds }
+                remoteTotal = max(45, min(270, remoteTotal))
+                let hasWebContent = !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !remoteEps.isEmpty || (dr != nil && (
                     !rfStr(dr, "idea").isEmpty || !rfStr(dr, "outline").isEmpty || !rfStr(dr, "script").isEmpty ||
                     (dr?["bible"] as? [String: Any]) != nil || ((dr?["episodes"] as? [[String: Any]])?.isEmpty == false)
                 )) || ((o["scriptEpisodes"] as? [[String: Any]])?.isEmpty == false)
-                let hasApp = o.keys.contains("app_segments") || o.keys.contains("app_shots") || o.keys.contains("app_characters") || !rfStr(o, "app_video").isEmpty
+                let hasApp = o.keys.contains("app_segments") || o.keys.contains("app_shots") || o.keys.contains("app_characters") || !rfStr(o, "app_video").isEmpty || o.keys.contains("app_agent")
                 if !hasApp && !hasWebContent { continue }
                 let delAt = (del["drama:\(id)"] as? NSNumber)?.int64Value ?? 0
                 let updatedMs = (o["updated"] as? NSNumber)?.int64Value ?? 0
                 if delAt > 0 && delAt >= updatedMs { continue }
                 let name = rfStr(o, "name", "display_name")
                 let updatedDate = Date(timeIntervalSince1970: TimeInterval(updatedMs > 0 ? Double(updatedMs) / 1000.0 : Date().timeIntervalSince1970))
+                // 保存云端 App Agent 对话状态（Android/iOS 互通；网页 _director 单独保存用于还原导演进度）
+                if let agent = o["app_agent"] as? [String: Any] {
+                    let key = agentStateKey(id)
+                    let remoteMs = (agent["updated"] as? NSNumber)?.int64Value ?? updatedMs
+                    var existingMs: Int64 = 0
+                    if let ed = defaults.data(forKey: key),
+                       let eo = try? JSONSerialization.jsonObject(with: ed) as? [String: Any] {
+                        existingMs = (eo["updated"] as? NSNumber)?.int64Value ?? 0
+                    }
+                    if let d = try? JSONSerialization.data(withJSONObject: agent), existingMs == 0 || remoteMs >= existingMs {
+                        defaults.set(d, forKey: key)
+                    }
+                }
+                if let dr = dr, let d = try? JSONSerialization.data(withJSONObject: dr), let s = String(data: d, encoding: .utf8) {
+                    defaults.set(s, forKey: cloudDirectorStorageKey(id))
+                }
                 var segs: [ScriptSegment] = (o["app_segments"] as? [[String: Any]] ?? []).map { s in
-                    ScriptSegment(startSec: rfInt(s, "startSec", "start_sec"), endSec: rfInt(s, "endSec", "end_sec"), content: rfStr(s, "content"))
+                    ScriptSegment(startSec: rfInt(s, "startSec", "start_sec"), endSec: rfInt(s, "endSec", "end_sec"), content: (s["content"] as? String) ?? "")
                 }
                 var chars: [CharacterProfile] = (o["app_characters"] as? [[String: Any]] ?? []).map { c in
                     CharacterProfile(name: rfStr(c, "name"), persona: rfStr(c, "persona"), appearance: rfStr(c, "appearance"))
@@ -285,53 +391,48 @@ final class StudioStore: ObservableObject {
                 var shots: [StoryboardShot] = (o["app_shots"] as? [[String: Any]] ?? []).map { sh in
                     StoryboardShot(durationSec: rfInt(sh, "durationSec", "duration_sec"), sceneDescription: rfStr(sh, "sceneDescription"), visualDescription: rfStr(sh, "visualDescription"))
                 }
-                // 以网页端 Agent 产出的剧本为准：网页 _director 里有剧本/分集时，优先用网页剧本重建 APP 文稿、角色和分镜；
-                // 网页项目没有 app_* 字段时，也能用 document / _director 剧本生成原生可编辑内容。
-                let hasDirectorScript = dr != nil && (
-                    ((dr?["episodes"] as? [[String: Any]])?.isEmpty == false) || !rfStr(dr, "script").isEmpty || !rfStr(dr, "outline").isEmpty
-                )
-                let preferWebScript = !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (hasDirectorScript || ((o["scriptEpisodes"] as? [[String: Any]])?.isEmpty == false))
-                if preferWebScript {
-                    let parsed = ScriptAnalyzer.parseSegments(webScript)
+                let effectiveDoc = webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (remoteEps.first(where: { $0.id == chosenCurEp })?.content ?? "")
+                    : webScript
+                if !effectiveDoc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let parsed = ScriptAnalyzer.parseSegments(effectiveDoc)
                     if !parsed.isEmpty {
                         segs = parsed
                     } else {
-                        let rawTotal = rfInt(o, "total", "total_seconds")
-                        let webTotal = rawTotal > 0 ? max(45, min(270, rawTotal)) : 135
-                        segs = [ScriptSegment(startSec: 0, endSec: webTotal, content: webScript)]
+                        segs = [ScriptSegment(startSec: 0, endSec: remoteTotal, content: effectiveDoc)]
                     }
-                    chars = ScriptAnalyzer.extractCharacters(webScript)
-                    shots = ScriptAnalyzer.buildStoryboard(webScript)
-                } else {
-                    if segs.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let parsed = ScriptAnalyzer.parseSegments(webScript)
-                        if !parsed.isEmpty {
-                            segs = parsed
-                        } else {
-                            let rawTotal = rfInt(o, "total", "total_seconds")
-                            let webTotal = rawTotal > 0 ? max(45, min(270, rawTotal)) : 135
-                            segs = [ScriptSegment(startSec: 0, endSec: webTotal, content: webScript)]
-                        }
-                    }
-                    if chars.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        chars = ScriptAnalyzer.extractCharacters(webScript)
-                    }
-                    if shots.isEmpty && !webScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        shots = ScriptAnalyzer.buildStoryboard(webScript)
-                    }
+                    chars = ScriptAnalyzer.extractCharacters(effectiveDoc)
+                    shots = ScriptAnalyzer.buildStoryboard(effectiveDoc)
                 }
                 let video = rfStr(o, "app_video")
                 if !video.isEmpty { defaults.set(video, forKey: cloudVideoPrefix + id) }
                 if let idx = projects.firstIndex(where: { $0.id == id }) {
                     let localMs = Int64(projects[idx].updatedAt.timeIntervalSince1970 * 1000)
-                    if updatedMs >= localMs && (!segs.isEmpty || !chars.isEmpty || !shots.isEmpty) {
+                    let localDocEmpty = projects[idx].document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let shouldApply = updatedMs >= localMs || (localDocEmpty && !effectiveDoc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if shouldApply && (!segs.isEmpty || !chars.isEmpty || !shots.isEmpty || !remoteEps.isEmpty || !effectiveDoc.isEmpty) {
                         if !name.isEmpty { projects[idx].name = name }
                         projects[idx].updatedAt = updatedDate
                         if !segs.isEmpty { projects[idx].segments = segs }
                         if !chars.isEmpty { projects[idx].characters = chars }
                         if !shots.isEmpty { projects[idx].shots = shots }
+                        if !effectiveDoc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { projects[idx].document = effectiveDoc }
+                        if !remoteEps.isEmpty {
+                            projects[idx].episodes = remoteEps
+                            projects[idx].currentEpisodeId = chosenCurEp
+                        } else if projects[idx].episodes.isEmpty && !projects[idx].document.isEmpty {
+                            let ms = Int64((updatedDate.timeIntervalSince1970 * 1000).rounded())
+                            projects[idx].episodes = [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: projects[idx].document, updated: ms)]
+                            projects[idx].currentEpisodeId = projects[idx].episodes.first?.id ?? ""
+                        }
+                        if o["sbOptions"] != nil { projects[idx].sbOptions = settings }
+                        if !remoteStyle.isEmpty { projects[idx].style = remoteStyle }
+                        if PromptLibrary.durations.contains(remoteTotal) { projects[idx].total = remoteTotal }
                     }
-                } else if !segs.isEmpty || !chars.isEmpty || !shots.isEmpty {
+                } else if !segs.isEmpty || !chars.isEmpty || !shots.isEmpty || !remoteEps.isEmpty || !effectiveDoc.isEmpty {
+                    let finalEps: [ScriptEpisode] = remoteEps.isEmpty
+                        ? (effectiveDoc.isEmpty ? [] : [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: effectiveDoc, updated: Int64(rfMs()))])
+                        : remoteEps
                     projects.insert(StudioProject(
                         id: id,
                         name: name.isEmpty ? "AI短剧" : name,
@@ -339,7 +440,13 @@ final class StudioStore: ObservableObject {
                         updatedAt: updatedDate,
                         segments: segs,
                         characters: chars,
-                        shots: shots
+                        shots: shots,
+                        document: effectiveDoc,
+                        episodes: finalEps,
+                        currentEpisodeId: chosenCurEp.isEmpty ? (finalEps.first?.id ?? "") : chosenCurEp,
+                        sbOptions: settings,
+                        style: remoteStyle,
+                        total: remoteTotal
                     ), at: 0)
                 }
             }
@@ -348,10 +455,537 @@ final class StudioStore: ObservableObject {
             saveProjects()
             if let sel = selectedProjectID, projects.contains(where: { $0.id == sel }) {
                 videoURL = defaults.string(forKey: cloudVideoPrefix + sel)
+                loadAgentStateForCurrentProject()
             }
         } catch {
             cloudRestoring = false
         }
+    }
+
+    private func cloudDirectorStorageKey(_ projectId: String) -> String { "aiju_ios_cloud_director_\(projectId)" }
+    private func agentStateKey(_ projectId: String) -> String { "aiju_ios_agent_state_\(projectId)" }
+
+    private func ensureProjectEpisodes(at index: Int) {
+        let pid = projects[index].id
+        if projects[index].episodes.isEmpty {
+            let doc = projects[index].document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? projects[index].segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+                : projects[index].document
+            let ms = Int64(rfMs())
+            projects[index].episodes = [ScriptEpisode(id: "ep_\(pid)", no: 1, title: "第1集", content: doc, updated: ms)]
+            projects[index].currentEpisodeId = projects[index].episodes[0].id
+            if projects[index].document.isEmpty { projects[index].document = doc }
+        } else if !projects[index].episodes.contains(where: { $0.id == projects[index].currentEpisodeId }) {
+            projects[index].currentEpisodeId = projects[index].episodes.sorted(by: { $0.no < $1.no }).first?.id ?? ""
+        }
+    }
+
+    private func syncCurrentEpisode(at index: Int, text: String) {
+        ensureProjectEpisodes(at: index)
+        var eps = projects[index].episodes
+        guard let epIdx = eps.firstIndex(where: { $0.id == projects[index].currentEpisodeId }) else { return }
+        if eps[epIdx].content != text {
+            eps[epIdx].content = text
+            eps[epIdx].updated = Int64(rfMs())
+        }
+        if eps[epIdx].title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            eps[epIdx].title = "第\(eps[epIdx].no)集"
+        }
+        projects[index].episodes = eps
+    }
+
+    func documentPlainText(for project: StudioProject?) -> String {
+        guard let p = project else { return "" }
+        if !p.document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return p.document }
+        return p.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+    }
+
+    var currentDocument: String {
+        documentPlainText(for: currentProject)
+    }
+
+    private func currentEpisodeLabel(at index: Int) -> String {
+        let proj = projects[index]
+        if let ep = proj.episodes.first(where: { $0.id == proj.currentEpisodeId }) { return ep.title.isEmpty ? "第\(ep.no)集" : ep.title }
+        return proj.episodes.first?.title ?? "文稿"
+    }
+
+    func ensureCurrentProjectEpisodes() {
+        guard let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+    }
+
+    func updateCurrentDocument(_ text: String) {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        let limited = String(text.prefix(30000))
+        ensureProjectEpisodes(at: index)
+        projects[index].document = limited
+        syncCurrentEpisode(at: index, text: limited)
+        projects[index].updatedAt = Date()
+        saveProjects()
+    }
+
+    func saveCurrentEpisode() {
+        guard isLoggedIn else {
+            showToast("游客模式：请先登录后保存")
+            return
+        }
+        guard let pid = currentProject?.id, let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+        let doc = projects[index].document
+        syncCurrentEpisode(at: index, text: doc)
+        if !doc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = ScriptAnalyzer.parseSegments(doc)
+            if !parsed.isEmpty { projects[index].segments = parsed }
+            projects[index].characters = ScriptAnalyzer.extractCharacters(doc)
+        }
+        projects[index].updatedAt = Date()
+        saveProjects()
+        let label = currentEpisodeLabel(at: index)
+        showToast("\(label)已保存")
+        Task { await syncProjectsToCloud() }
+        scheduleAutoGitRuleLoop(projectId: pid)
+    }
+
+    func addEpisode() {
+        guard isLoggedIn else {
+            showToast("游客模式：请先登录")
+            return
+        }
+        guard let pid = currentProject?.id, let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+        syncCurrentEpisode(at: index, text: projects[index].document)
+        let nextNo = (projects[index].episodes.map { $0.no }.max() ?? 0) + 1
+        let now = Int64(rfMs())
+        let epId = "ep_\(String(Int(Date().timeIntervalSince1970 * 1000), radix: 36))\(String(UUID().uuidString.prefix(4)).lowercased())"
+        projects[index].episodes.append(ScriptEpisode(id: epId, no: nextNo, title: "第\(nextNo)集", content: "", updated: now))
+        projects[index].episodes.sort(by: { $0.no < $1.no })
+        projects[index].currentEpisodeId = epId
+        projects[index].document = ""
+        projects[index].segments = []
+        projects[index].characters = []
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已新建第\(nextNo)集")
+    }
+
+    func switchEpisode(_ id: String) {
+        guard let pid = currentProject?.id, let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+        if id == projects[index].currentEpisodeId { return }
+        syncCurrentEpisode(at: index, text: projects[index].document)
+        guard let target = projects[index].episodes.first(where: { $0.id == id }) else { return }
+        projects[index].currentEpisodeId = id
+        projects[index].document = target.content
+        if target.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            projects[index].segments = []
+            projects[index].characters = []
+        } else {
+            let parsed = ScriptAnalyzer.parseSegments(target.content)
+            projects[index].segments = parsed.isEmpty ? [ScriptSegment(startSec: 0, endSec: 45, content: target.content)] : parsed
+            projects[index].characters = ScriptAnalyzer.extractCharacters(target.content)
+        }
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已切换到\(target.title)")
+    }
+
+    func renameEpisode(_ id: String, title: String) {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        let clean = String(title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .prefix(30))
+        guard !clean.isEmpty else {
+            showToast("名称不能为空")
+            return
+        }
+        var eps = projects[index].episodes
+        guard let epIdx = eps.firstIndex(where: { $0.id == id }) else { return }
+        eps[epIdx].title = clean
+        eps[epIdx].updated = Int64(rfMs())
+        projects[index].episodes = eps
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已重命名为「\(clean)」")
+    }
+
+    func deleteCurrentEpisode() {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+        syncCurrentEpisode(at: index, text: projects[index].document)
+        var eps = projects[index].episodes.sorted(by: { $0.no < $1.no })
+        guard let curIdx = eps.firstIndex(where: { $0.id == projects[index].currentEpisodeId }) else { return }
+        if eps.count <= 1 {
+            showToast("至少保留一集；可以清空本集内容")
+            return
+        }
+        let removed = eps.remove(at: curIdx)
+        let next = eps[min(curIdx, eps.count - 1)]
+        projects[index].episodes = eps
+        projects[index].currentEpisodeId = next.id
+        projects[index].document = next.content
+        if next.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            projects[index].segments = []
+            projects[index].characters = []
+        } else {
+            let parsed = ScriptAnalyzer.parseSegments(next.content)
+            projects[index].segments = parsed.isEmpty ? [ScriptSegment(startSec: 0, endSec: 45, content: next.content)] : parsed
+            projects[index].characters = ScriptAnalyzer.extractCharacters(next.content)
+        }
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已删除「\(removed.title)」")
+    }
+
+    func clearCurrentEpisode() {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        ensureProjectEpisodes(at: index)
+        projects[index].document = ""
+        var eps = projects[index].episodes
+        if let epIdx = eps.firstIndex(where: { $0.id == projects[index].currentEpisodeId }) {
+            eps[epIdx].content = ""
+            eps[epIdx].updated = Int64(rfMs())
+            projects[index].episodes = eps
+        }
+        projects[index].segments = []
+        projects[index].characters = []
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("当前集已清空")
+    }
+
+    private func cnEpisodeNo(_ raw: String) -> Int {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let n = Int(t), n > 0 { return n }
+        let map: [Character: Int] = ["零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+        if t == "十" { return 10 }
+        if t.count == 1, let ch = t.first, let v = map[ch] { return v }
+        var total = 0
+        var current = 0
+        for ch in t {
+            if ch == "十" {
+                if current == 0 { current = 1 }
+                total += current * 10
+                current = 0
+            } else if ch == "百" {
+                if current == 0 { current = 1 }
+                total += current * 100
+                current = 0
+            } else if let v = map[ch] {
+                current = v
+            } else {
+                return 0
+            }
+        }
+        return total + current
+    }
+
+    private func splitEpisodeText(_ text: String) -> [ScriptEpisode] {
+        let src = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let ns = src as NSString
+        let pattern = "^\\s*(?:#{1,4}\\s*)?(?:\\*\\*)?\\s*(?:【\\s*)?第\\s*([0-9一二三四五六七八九十百零两]{1,4})\\s*集\\s*(?:】)?\\s*(?:\\*\\*)?\\s*[：:、.．\\-—]?\\s*([^\\n]{0,50})"
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
+        let matches = re.matches(in: src, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<Int>()
+        var marks: [(no: Int, titleRaw: String, start: Int, end: Int)] = []
+        for m in matches {
+            guard m.numberOfRanges >= 3 else { continue }
+            let noRaw = ns.substring(with: m.range(at: 1))
+            let no = cnEpisodeNo(noRaw)
+            if no <= 0 || no > 200 || seen.contains(no) { continue }
+            seen.insert(no)
+            let titleRaw = ns.substring(with: m.range(at: 2))
+            marks.append((no, titleRaw, m.range.location, m.range.location + m.range.length))
+        }
+        if marks.count < 2 { return [] }
+        marks.sort { $0.no < $1.no }
+        var out: [ScriptEpisode] = []
+        let now = rfMs()
+        for i in marks.indices {
+            let start = marks[i].start
+            let end = i + 1 < marks.count ? marks[i + 1].start : ns.length
+            guard end > start else { continue }
+            let body = ns.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.count < 20 { continue }
+            var title = marks[i].titleRaw
+                .replacingOccurrences(of: "**", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "《【「『[]》】」』]"))
+                .replacingOccurrences(of: "[（(]\\s*(?:约)?\\s*\\d+\\s*秒\\s*[)）]", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.count > 16 { title = "" }
+            let no = marks[i].no
+            let epTitle = title.isEmpty ? "第\(no)集" : "第\(no)集 \(title)"
+            let epId = "ep_\(String(now + i, radix: 36))\(String(UUID().uuidString.prefix(3)).lowercased())"
+            out.append(ScriptEpisode(id: epId, no: no, title: epTitle, content: body, updated: Int64(now + i)))
+        }
+        return out
+    }
+
+    func splitEpisodesFromCurrentDocument() {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        let doc = documentPlainText(for: projects[index])
+        let parsed = splitEpisodeText(doc)
+        if parsed.count < 2 {
+            showToast("当前文稿没有检测到「第1集」「第2集」这样的分集标题")
+            return
+        }
+        projects[index].episodes = parsed
+        projects[index].currentEpisodeId = parsed[0].id
+        projects[index].document = parsed[0].content
+        let p0 = ScriptAnalyzer.parseSegments(parsed[0].content)
+        projects[index].segments = p0.isEmpty ? [ScriptSegment(startSec: 0, endSec: 45, content: parsed[0].content)] : p0
+        projects[index].characters = ScriptAnalyzer.extractCharacters(parsed[0].content)
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已拆成 \(parsed.count) 集：\(parsed.first?.title ?? "") 到 \(parsed.last?.title ?? "")")
+    }
+
+    func importDocumentIntoCurrent(text: String, fileName: String) {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        let cleaned = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30000))
+        guard !cleaned.isEmpty else {
+            showToast("文档内容为空")
+            return
+        }
+        ensureProjectEpisodes(at: index)
+        projects[index].document = cleaned
+        syncCurrentEpisode(at: index, text: cleaned)
+        let parsed = ScriptAnalyzer.parseSegments(cleaned)
+        projects[index].segments = parsed.isEmpty ? [ScriptSegment(startSec: 0, endSec: 45, content: cleaned)] : parsed
+        projects[index].characters = ScriptAnalyzer.extractCharacters(cleaned)
+        projects[index].shots = []
+        projects[index].updatedAt = Date()
+        saveProjects()
+        showToast("已用导入内容替换当前集（\(cleaned.count) 字）")
+    }
+
+    func updateEpisodeSettings(_ settings: EpisodeSettings) {
+        guard isLoggedIn, let pid = currentProject?.id,
+              let index = projects.firstIndex(where: { $0.id == pid }) else { return }
+        projects[index].sbOptions = settings
+        projects[index].updatedAt = Date()
+        saveProjects()
+    }
+
+    // MARK: - 项目级 Agent 对话状态（切项目不串对话，并与 Android 云端互通）
+
+    private func agentStateSnapshot(for projectId: String? = nil) -> [String: Any] {
+        var msgs: [[String: Any]] = []
+        for (i, m) in agentMessages.enumerated() {
+            var mo: [String: Any] = [
+                "id": i + 1,
+                "role": m.role,
+                "content": m.content,
+                "fileOpen": m.fileOpen,
+                "fileActions": m.fileActions
+            ]
+            if let t = m.fileTitle, !t.isEmpty { mo["fileTitle"] = t }
+            if let meta = m.fileMeta, !meta.isEmpty { mo["fileMeta"] = meta }
+            msgs.append(mo)
+        }
+        let eps: [[String: Any]] = directorEpisodesMap.keys.sorted().map { no in
+            ["no": no, "text": directorEpisodesMap[no] ?? ""]
+        }
+        var state: [String: Any] = [
+            "updated": rfMs(),
+            "messages": msgs,
+            "idea": directorIdea,
+            "style": directorStyle,
+            "chat_mode": "novel",
+            "total": directorTotal,
+            "answers": directorAnswers,
+            "outline": directorOutline,
+            "episode": directorEpisode,
+            "script": directorScript,
+            "stage": directorStage,
+            "episodes": eps
+        ]
+        if let bible = directorBible { state["bible"] = bible }
+        if let project = projects.first(where: { $0.id == (projectId ?? selectedProjectID ?? "") }) {
+            state["doc_len"] = project.document.count
+        }
+        return state
+    }
+
+    private func persistAgentState(for projectId: String? = nil) {
+        let pid = (projectId ?? selectedProjectID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, pid != DemoData.projectID else { return }
+        let state = agentStateSnapshot(for: pid)
+        if let data = try? JSONSerialization.data(withJSONObject: state) {
+            defaults.set(data, forKey: agentStateKey(pid))
+        }
+    }
+
+    private func agentStateForCloud(_ projectId: String) -> [String: Any]? {
+        if projectId == selectedProjectID { persistAgentState(for: projectId) }
+        guard let data = defaults.data(forKey: agentStateKey(projectId)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+        let hasContent = !msgs.isEmpty || !rfStr(obj, "idea").isEmpty || obj["bible"] != nil || !rfStr(obj, "outline").isEmpty || !rfStr(obj, "script").isEmpty || ((obj["episodes"] as? [[String: Any]])?.isEmpty == false)
+        return hasContent ? obj : nil
+    }
+
+    private func applyAgentStateJson(_ obj: [String: Any]) {
+        resetDirectorState()
+        let rawMsgs = (obj["messages"] as? [[String: Any]]) ?? []
+        var msgs: [AgentMessage] = []
+        for m in rawMsgs {
+            let role = rfStr(m, "role").isEmpty ? "assistant" : rfStr(m, "role")
+            let content = (m["content"] as? String) ?? ""
+            let ft = rfStr(m, "fileTitle")
+            let fm = rfStr(m, "fileMeta")
+            msgs.append(AgentMessage(
+                role: role,
+                content: content,
+                streaming: false,
+                fileTitle: ft.isEmpty ? nil : ft,
+                fileMeta: fm.isEmpty ? nil : fm,
+                fileOpen: rfBool(m, "fileOpen"),
+                fileActions: rfBool(m, "fileActions")
+            ))
+        }
+        agentMessages = msgs
+        directorIdea = (obj["idea"] as? String) ?? ""
+        let st = rfStr(obj, "style")
+        directorStyle = st.isEmpty ? PromptLibrary.defaultStyle : st
+        let tot = rfInt(obj, "total")
+        directorTotal = PromptLibrary.durations.contains(tot) ? tot : PromptLibrary.defaultTotalSeconds
+        directorAnswers = [:]
+        if let ans = obj["answers"] as? [String: Any] {
+            for (k, v) in ans {
+                let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty && s != "<null>" { directorAnswers[k] = s }
+            }
+        }
+        directorBible = obj["bible"] as? [String: Any]
+        directorOutline = (obj["outline"] as? String) ?? ""
+        directorEpisode = max(1, rfInt(obj, "episode"))
+        directorScript = (obj["script"] as? String) ?? ""
+        directorStage = rfStr(obj, "stage").isEmpty ? "idle" : rfStr(obj, "stage")
+        directorEpisodesMap = [:]
+        if let eps = obj["episodes"] as? [[String: Any]] {
+            for e in eps {
+                let no = rfInt(e, "no")
+                let tx = rfStr(e, "text").isEmpty ? rfStr(e, "content") : rfStr(e, "text")
+                if no > 0 && !tx.isEmpty { directorEpisodesMap[no] = tx }
+            }
+        }
+        if !directorEpisodesMap.isEmpty {
+            if let last = directorEpisodesMap.keys.max() { directorEpisode = last }
+            if directorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                directorScript = directorEpisodesMap[directorEpisode] ?? ""
+            }
+            if directorStage == "idle" { directorStage = "episode" }
+        }
+        refreshDirectorTimeline()
+    }
+
+    private func applyWebDirectorState(_ raw: [String: Any]) {
+        resetDirectorState()
+        directorIdea = (raw["idea"] as? String) ?? ""
+        let st = rfStr(raw, "style")
+        directorStyle = st.isEmpty ? PromptLibrary.defaultStyle : st
+        let tot = rfInt(raw, "total")
+        directorTotal = PromptLibrary.durations.contains(tot) ? tot : PromptLibrary.defaultTotalSeconds
+        if let arr = raw["answers"] as? [Any] {
+            var keys: [String] = ["market", "audience", "lead", "genre"]
+            if let qs = raw["questions"] as? [[String: Any]] {
+                let ks = qs.compactMap { rfStr($0, "key") }.filter { !$0.isEmpty }
+                if ks.count == 4 { keys = ks }
+            }
+            for (i, v) in arr.enumerated() where i < keys.count {
+                let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty && s != "<null>" { directorAnswers[keys[i]] = s }
+            }
+        }
+        directorBible = raw["bible"] as? [String: Any]
+        directorOutline = (raw["outline"] as? String) ?? ""
+        directorScript = (raw["script"] as? String) ?? ""
+        directorEpisode = max(1, rfInt(raw, "episode"))
+        if let eps = raw["episodes"] as? [[String: Any]] {
+            for e in eps {
+                let no = rfInt(e, "no")
+                let tx = rfStr(e, "text").isEmpty ? rfStr(e, "content") : rfStr(e, "text")
+                if no > 0 && !tx.isEmpty { directorEpisodesMap[no] = tx }
+            }
+        }
+        if !directorEpisodesMap.isEmpty {
+            if let last = directorEpisodesMap.keys.max() { directorEpisode = last }
+            if directorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { directorScript = directorEpisodesMap[directorEpisode] ?? "" }
+        }
+        let rawStage = rfStr(raw, "stage")
+        if !rawStage.isEmpty { directorStage = rawStage }
+        else if !directorEpisodesMap.isEmpty { directorStage = "episode" }
+        else if !directorOutline.isEmpty { directorStage = "outline" }
+        else if directorBible != nil { directorStage = "bible" }
+        refreshDirectorTimeline()
+        agentMessages = []
+        let idea = directorIdea.trimmingCharacters(in: .whitespacesAndNewlines)
+        if directorStage != "idle" || !idea.isEmpty || !directorAnswers.isEmpty {
+            let fileTitle = "定基调.md"
+            agentMessages.append(AgentMessage(role: "assistant", content: formatToneFile(), fileTitle: fileTitle, fileMeta: "已还原", fileOpen: false, fileActions: false))
+        }
+        if !rulesText().isEmpty && rulesText() != "（未返回守则）" {
+            agentMessages.append(AgentMessage(role: "assistant", content: rulesText(), fileTitle: "项目守则.md", fileMeta: "已还原", fileOpen: false, fileActions: false))
+        }
+        if directorBible != nil {
+            agentMessages.append(AgentMessage(role: "assistant", content: formatDirectorBible(), fileTitle: "03 核心设定/设定.md", fileMeta: "已还原", fileOpen: false, fileActions: false))
+        }
+        if !directorOutline.isEmpty {
+            agentMessages.append(AgentMessage(role: "assistant", content: directorOutline, fileTitle: "分集大纲.md", fileMeta: "已还原", fileOpen: false, fileActions: false))
+        }
+        for no in directorEpisodesMap.keys.sorted() {
+            let text = directorEpisodesMap[no] ?? ""
+            if text.isEmpty { continue }
+            agentMessages.append(AgentMessage(role: "assistant", content: text, fileTitle: "新剧定稿/第\(no)集.md", fileMeta: "已还原", fileOpen: false, fileActions: true))
+        }
+        if agentMessages.isEmpty {
+            ensureAgentGreeting()
+        }
+    }
+
+    func loadAgentStateForCurrentProject() {
+        streamTask?.cancel()
+        streamTask = nil
+        isStreaming = false
+        directorProgress = ""
+        clearDirectorTaskProgress()
+        guard let pid = selectedProjectID, !pid.isEmpty, pid != DemoData.projectID else {
+            resetDirectorState()
+            agentMessages = []
+            ensureAgentGreeting()
+            return
+        }
+        if let data = defaults.data(forKey: agentStateKey(pid)),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            applyAgentStateJson(obj)
+            if agentMessages.isEmpty { ensureAgentGreeting() }
+            return
+        }
+        if let raw = defaults.string(forKey: cloudDirectorStorageKey(pid)),
+           let d = raw.data(using: .utf8),
+           let dr = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            applyWebDirectorState(dr)
+            persistAgentState(for: pid)
+            return
+        }
+        resetDirectorState()
+        agentMessages = []
+        ensureAgentGreeting()
+        persistAgentState(for: pid)
     }
 
     private func removeProjectFromCloud(_ id: String) async {
@@ -507,14 +1141,17 @@ final class StudioStore: ObservableObject {
 
     func selectProject(_ id: String) {
         if isStreaming { return }
+        if let old = selectedProjectID, old != id, !old.isEmpty { persistAgentState(for: old) }
         selectedProjectID = id
         videoURL = defaults.string(forKey: cloudVideoPrefix + id)
         videoStatus = videoURL == nil ? "" : "成片已保存"
+        loadAgentStateForCurrentProject()
         saveProjects()
     }
 
     @discardableResult
     func createProject(name: String, select: Bool = true) -> String {
+        if let old = selectedProjectID, !old.isEmpty { persistAgentState(for: old) }
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = clean.isEmpty ? "新短剧" : clean
         let id = "proj_\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 100...999))"
@@ -528,8 +1165,14 @@ final class StudioStore: ObservableObject {
             shots: []
         )
         projects.insert(project, at: 0)
-        if select { selectedProjectID = id }
-        ensureAgentGreeting()
+        ensureProjectEpisodes(at: 0)
+        if select {
+            selectedProjectID = id
+            resetDirectorState()
+            agentMessages = []
+            ensureAgentGreeting()
+            persistAgentState(for: id)
+        }
         saveProjects()
         return id
     }
@@ -545,12 +1188,16 @@ final class StudioStore: ObservableObject {
             return
         }
         projects.removeAll(where: { $0.id == id })
-        if selectedProjectID == id {
+        let wasSelected = selectedProjectID == id
+        if wasSelected {
             selectedProjectID = nil
             defaults.removeObject(forKey: selectedKey)
             autoSelectProjectIfNeeded()
         }
         defaults.removeObject(forKey: cloudVideoPrefix + id)
+        defaults.removeObject(forKey: agentStateKey(id))
+        defaults.removeObject(forKey: cloudDirectorStorageKey(id))
+        if wasSelected { loadAgentStateForCurrentProject() }
         saveProjects()
         Task { await removeProjectFromCloud(id) }
         showToast("已删除项目：\(project.name)")
@@ -732,7 +1379,7 @@ final class StudioStore: ObservableObject {
 
     func checkScriptWithRules() async -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
-        let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        let script = documentPlainText(for: current)
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["当前项目还没有剧本内容"] }
         let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
         let issues = report.all
@@ -794,8 +1441,8 @@ final class StudioStore: ObservableObject {
 
     func checkScript() -> [String] {
         guard let current = currentProject else { return ["未选择项目"] }
-        if current.segments.isEmpty { return ["当前项目还没有剧本内容"] }
-        let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        let script = documentPlainText(for: current)
+        if script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return ["当前项目还没有剧本内容"] }
         return ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name }).all
     }
 
@@ -820,9 +1467,7 @@ final class StudioStore: ObservableObject {
         guard isLoggedIn, voiceApi.hasToken else { return }
         await refreshRuleLibraries()
         guard let current = projects.first(where: { $0.id == projectId }) else { return }
-        let script = current.segments.sorted(by: { $0.startSec < $1.startSec })
-            .map { $0.content }.joined(separator: "\n\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let script = documentPlainText(for: current).trimmingCharacters(in: .whitespacesAndNewlines)
         if !script.isEmpty {
             let report = ScriptCheckEngine.check(script: script, characterNames: current.characters.map { $0.name })
             if !report.all.isEmpty {
@@ -855,6 +1500,10 @@ final class StudioStore: ObservableObject {
         projects[index].segments = safeSegments
         projects[index].characters = ScriptAnalyzer.extractCharacters(clean)
         projects[index].shots = ScriptAnalyzer.buildStoryboard(clean)
+        projects[index].document = clean
+        let ms = Int64(rfMs())
+        projects[index].episodes = [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: clean, updated: ms)]
+        projects[index].currentEpisodeId = projects[index].episodes[0].id
         projects[index].updatedAt = Date()
         saveProjects()
         showToast("已创建项目：\(cleanName)")
@@ -938,7 +1587,7 @@ final class StudioStore: ObservableObject {
             return
         }
         guard let current = currentProject else { return }
-        let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        let script = documentPlainText(for: current)
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             showToast("当前项目还没有剧本内容")
             return
@@ -965,7 +1614,7 @@ final class StudioStore: ObservableObject {
             return
         }
         guard let current = currentProject else { return }
-        let script = current.segments.sorted(by: { $0.startSec < $1.startSec }).map { $0.content }.joined(separator: "\n\n")
+        let script = documentPlainText(for: current)
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             showToast("当前项目还没有剧本内容")
             return
@@ -974,6 +1623,9 @@ final class StudioStore: ObservableObject {
         let shots = ScriptAnalyzer.buildStoryboard(script)
         if let index = projects.firstIndex(where: { $0.id == current.id }) {
             projects[index].shots = shots
+            let parsed = ScriptAnalyzer.parseSegments(script)
+            if !parsed.isEmpty { projects[index].segments = parsed }
+            projects[index].characters = ScriptAnalyzer.extractCharacters(script)
             projects[index].updatedAt = Date()
             saveProjects()
         }
@@ -1000,6 +1652,10 @@ final class StudioStore: ObservableObject {
             projects[index].segments = parsed.isEmpty ? [ScriptSegment(startSec: 0, endSec: 45, content: cleaned)] : parsed
             projects[index].characters = ScriptAnalyzer.extractCharacters(cleaned)
             projects[index].shots = ScriptAnalyzer.buildStoryboard(cleaned)
+            projects[index].document = cleaned
+            let ms = Int64(rfMs())
+            projects[index].episodes = [ScriptEpisode(id: "ep_\(id)", no: 1, title: "第1集", content: cleaned, updated: ms)]
+            projects[index].currentEpisodeId = projects[index].episodes[0].id
             projects[index].updatedAt = Date()
             saveProjects()
         }
@@ -1049,6 +1705,10 @@ final class StudioStore: ObservableObject {
         ensureAgentGreeting()
         directorActiveTimeline = -1
         loadIdeaSuggestions(style: PromptLibrary.defaultStyle, force: true)
+        if let pid = selectedProjectID {
+            defaults.removeObject(forKey: cloudDirectorStorageKey(pid))
+            persistAgentState(for: pid)
+        }
         showToast("已重来，Agent 对话已重置")
     }
 
@@ -1280,6 +1940,11 @@ final class StudioStore: ObservableObject {
         }
         let styleName = style.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PromptLibrary.defaultStyle : style
         let total = PromptLibrary.durations.contains(totalSeconds) ? totalSeconds : PromptLibrary.defaultTotalSeconds
+        if let pid = currentProject?.id, let pIdx = projects.firstIndex(where: { $0.id == pid }) {
+            projects[pIdx].style = styleName
+            projects[pIdx].total = total
+            projects[pIdx].updatedAt = Date()
+        }
         ensureAgentGreeting()
         if !directorOutline.isEmpty, directorChoice?.stage == "write_confirm",
            clean.range(of: "^(按大纲)?写第?\\s*1\\s*集$|^写第1集$|^开始写第1集$", options: .regularExpression) != nil {
@@ -1672,6 +2337,21 @@ final class StudioStore: ObservableObject {
                 projects[index].segments = segments
                 projects[index].characters = chars
                 projects[index].shots = ScriptAnalyzer.buildStoryboard(reply)
+                projects[index].document = reply
+                var eps = projects[index].episodes
+                let nowMs = Int64(rfMs())
+                if let ei = eps.firstIndex(where: { $0.no == ep }) {
+                    eps[ei].content = reply
+                    eps[ei].updated = nowMs
+                    if eps[ei].title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { eps[ei].title = "第\(ep)集" }
+                } else {
+                    eps.append(ScriptEpisode(id: "ep_\(targetID)_\(ep)", no: ep, title: "第\(ep)集", content: reply, updated: nowMs))
+                }
+                eps.sort(by: { $0.no < $1.no })
+                projects[index].episodes = eps
+                projects[index].currentEpisodeId = eps.first(where: { $0.no == ep })?.id ?? (eps.first?.id ?? "")
+                projects[index].style = directorStyle
+                projects[index].total = directorTotal
                 projects[index].updatedAt = Date()
                 saveProjects()
                 let report = ScriptCheckEngine.check(script: reply, characterNames: chars.map { $0.name })
@@ -2039,7 +2719,7 @@ final class StudioStore: ObservableObject {
             showToast("请先选择项目")
             return
         }
-        guard !current.segments.isEmpty else {
+        guard !documentPlainText(for: current).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             showToast("请先生成或导入剧本内容")
             return
         }
@@ -2136,6 +2816,10 @@ final class StudioStore: ObservableObject {
 
     func exportScriptText() -> String {
         guard let current = currentProject else { return "" }
+        let doc = documentPlainText(for: current)
+        if !doc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "项目：\(current.name)\n\n\(doc)"
+        }
         var lines: [String] = ["项目：\(current.name)", ""]
         for (index, seg) in current.segments.sorted(by: { $0.startSec < $1.startSec }).enumerated() {
             lines.append("【第\(index + 1)段｜\(seg.startSec)-\(seg.endSec)秒】")

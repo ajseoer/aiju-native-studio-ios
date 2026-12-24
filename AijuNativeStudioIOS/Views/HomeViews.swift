@@ -3,6 +3,7 @@ import UIKit
 import Combine
 import AVKit
 import AVFoundation
+import UniformTypeIdentifiers
 
 struct ConversationCardView: View {
     @EnvironmentObject var store: StudioStore
@@ -143,7 +144,7 @@ struct ConversationCardView: View {
                             store.submitPrompt(prompt: text, style: selectedStyle, totalSeconds: totalSeconds)
                             prompt = ""
                         } label: {
-                            Text("➤ 发送")
+                            Text("发送")
                                 .font(.system(size: 13, weight: .heavy))
                                 .foregroundColor(.white)
                                 .frame(width: 104, height: 46)
@@ -883,7 +884,7 @@ struct IdeaSuggestionsPanelView: View {
         } else {
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
-                    Text("✦ AI 灵感提示 · 点击让导演开写")
+                    Text("AI 灵感提示 · 点击让导演开写")
                         .font(.system(size: 11.5, weight: .heavy))
                         .foregroundColor(Color(hex: "9A481C"))
                         .lineLimit(1)
@@ -897,7 +898,7 @@ struct IdeaSuggestionsPanelView: View {
                         .clipShape(Capsule())
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Button("↻ 换一批") {
+                    Button("换一批") {
                         store.refreshIdeaSuggestions(style: style)
                     }
                     .font(.system(size: 10.5, weight: .bold))
@@ -1342,147 +1343,541 @@ struct HomeEmptyStateView: View {
 struct CreationStudioCardView: View {
     @EnvironmentObject var store: StudioStore
     @State private var rightTab = 0
+    @State private var docExpanded = true
+    @State private var settingsOpen = false
+    @State private var showSplitConfirm = false
+    @State private var showClearConfirm = false
+    @State private var showRename = false
+    @State private var renameText = ""
+    @State private var showDocImporter = false
+    @State private var showReplaceImportConfirm = false
+    @State private var pendingImportText = ""
+    @State private var pendingImportName = ""
 
-    private var segments: [ScriptSegment] {
-        (store.currentProject?.segments ?? []).sorted(by: { $0.startSec < $1.startSec })
+    private var project: StudioProject? { store.currentProject }
+    private var documentText: String { store.documentPlainText(for: project) }
+    private var chars: Int { documentText.count }
+    private var episodes: [ScriptEpisode] {
+        (store.currentProject?.episodes ?? []).sorted(by: { $0.no < $1.no })
     }
-
-    private var chars: Int {
-        segments.reduce(0) { $0 + $1.content.count }
+    private var currentEpisode: ScriptEpisode? {
+        let curId = store.currentProject?.currentEpisodeId ?? ""
+        return episodes.first(where: { $0.id == curId }) ?? episodes.first
     }
-
-    private var shotCount: Int {
-        store.currentProject?.shots.count ?? 0
+    private var shotCount: Int { store.currentProject?.shots.count ?? 0 }
+    private var sb: EpisodeSettings { store.currentProject?.sbOptions ?? EpisodeSettings() }
+    private var densityLabel: String {
+        switch sb.density {
+        case "compact": return "紧凑"
+        case "relaxed": return "舒缓"
+        default: return "标准"
+        }
+    }
+    private var settingsSummary: String {
+        var parts = [sb.genre, sb.ratio, densityLabel, "\(sb.minSeconds)秒"]
+        if sb.keepDialogue { parts.append("保留台词") }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(AijuTheme.green)
-                            .frame(width: 8, height: 8)
-                        Text("创作台")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(AijuTheme.text)
-                    }
-                    Text("方案与分镜 · 文稿 \(chars) 字")
-                        .font(.system(size: 11))
-                        .foregroundColor(AijuTheme.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    Button {
-                        rightTab = 0
-                    } label: {
-                        Text("▤ 方案")
-                            .font(.system(size: 12, weight: rightTab == 0 ? .bold : .medium))
-                            .foregroundColor(rightTab == 0 ? AijuTheme.primary : AijuTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(rightTab == 0 ? AijuTheme.surface : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        rightTab = 1
-                    } label: {
-                        Text("▥ 文稿")
-                            .font(.system(size: 12, weight: rightTab == 1 ? .bold : .medium))
-                            .foregroundColor(rightTab == 1 ? AijuTheme.primary : AijuTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(rightTab == 1 ? AijuTheme.surface : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(3)
-                .background(AijuTheme.surfaceVariant.opacity(0.8))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
+            header
             if rightTab == 0 {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("从文稿生成分镜")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(AijuTheme.text)
-                    Text("文稿写好后，用专业分镜接口拆成 12 字段镜头，再合成 45 秒视频分镜；不改写台词。")
-                        .font(.system(size: 13))
-                        .foregroundColor(AijuTheme.textSecondary)
-                    Text("当前文稿 \(chars) 字")
-                        .font(.system(size: 14))
-                        .foregroundColor(AijuTheme.text)
-                        .padding(.top, 4)
-                    Button {
-                        store.regenerateStoryboard()
-                    } label: {
-                        Text("拆成 45 秒分镜")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 11)
-                            .background(AijuTheme.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!store.isLoggedIn || store.isStreaming)
-                    .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.45)
-                    Text("专业分镜按量扣积分，失败自动退；不可用时自动用本地拆分。" + (shotCount > 0 ? " 当前已有 \(shotCount) 条分镜。" : ""))
-                        .font(.system(size: 11))
-                        .foregroundColor(AijuTheme.textSecondary)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(hex: "FFFDFB"))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.65), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                planTab
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("剧本文稿")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(AijuTheme.text)
-                        Spacer()
-                        Button("+ 片段") { store.addSegment() }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(AijuTheme.primary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
-                            .buttonStyle(.plain)
-                            .disabled(!store.isLoggedIn)
-                            .opacity(store.isLoggedIn ? 1 : 0.45)
-                        ShareLink(item: store.exportScriptText()) {
-                            Text("导出TXT")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(AijuTheme.primary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(AijuTheme.line.opacity(0.8), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!store.isLoggedIn)
-                        .opacity(store.isLoggedIn ? 1 : 0.45)
-                    }
-                    if !store.isLoggedIn {
-                        GuestBannerView()
-                    }
-                    if segments.isEmpty {
-                        EmptyHintView(text: "还没有剧本内容。可以在上方填写想法或点击 AI 灵感提示，让 Agent 生成 45 秒分段剧本。")
-                    } else {
-                        ForEach(segments.indices, id: \.self) { index in
-                            let segment = segments[index]
-                            SegmentEditorCard(index: index, segmentID: segment.id, canEdit: store.isLoggedIn)
-                        }
-                    }
-                }
+                documentTab
             }
         }
         .padding(12)
         .aijuCard(color: .white, radius: 16, borderColor: Color(hex: "18140E").opacity(0.06))
+        .onAppear {
+            store.ensureCurrentProjectEpisodes()
+        }
+        .alert("按集拆分", isPresented: $showSplitConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("继续拆分") { store.splitEpisodesFromCurrentDocument() }
+        } message: {
+            Text("检测到多集标题，写入会用拆分后的分集替换当前项目的分集，继续？")
+        }
+        .alert("清空本集", isPresented: $showClearConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) { store.clearCurrentEpisode() }
+        } message: {
+            Text("清空\(currentEpisode?.title ?? "当前集")？其他集、短剧方案和创作对话会保留。")
+        }
+        .alert("重命名本集", isPresented: $showRename) {
+            TextField("剧集名称", text: $renameText)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                if let id = currentEpisode?.id {
+                    store.renameEpisode(id, title: renameText)
+                }
+            }
+        }
+        .alert("替换当前集", isPresented: $showReplaceImportConfirm) {
+            Button("取消", role: .cancel) {
+                pendingImportText = ""
+                pendingImportName = ""
+            }
+            Button("替换", role: .destructive) {
+                let text = pendingImportText
+                let name = pendingImportName
+                pendingImportText = ""
+                pendingImportName = ""
+                store.importDocumentIntoCurrent(text: text, fileName: name)
+            }
+        } message: {
+            Text("当前集已有内容，导入会替换当前集，继续？")
+        }
+        .fileImporter(
+            isPresented: $showDocImporter,
+            allowedContentTypes: [.plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                    store.showToast("读取文档失败")
+                    return
+                }
+                let hasContent = !documentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if hasContent {
+                    pendingImportText = text
+                    pendingImportName = url.lastPathComponent
+                    showReplaceImportConfirm = true
+                } else {
+                    store.importDocumentIntoCurrent(text: text, fileName: url.lastPathComponent)
+                }
+            case .failure:
+                store.showToast("读取文档失败")
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(AijuTheme.green)
+                        .frame(width: 8, height: 8)
+                    Text("创作台")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(AijuTheme.text)
+                }
+                Text(rightTab == 0 ? "方案与分镜 · 文稿 \(chars) 字" : "剧本文稿")
+                    .font(.system(size: 11))
+                    .foregroundColor(AijuTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                Button {
+                    rightTab = 0
+                } label: {
+                    Text("▤ 方案")
+                        .font(.system(size: 12, weight: rightTab == 0 ? .bold : .medium))
+                        .foregroundColor(rightTab == 0 ? AijuTheme.primary : AijuTheme.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(rightTab == 0 ? AijuTheme.surface : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                Button {
+                    rightTab = 1
+                } label: {
+                    Text("▥ 文稿")
+                        .font(.system(size: 12, weight: rightTab == 1 ? .bold : .medium))
+                        .foregroundColor(rightTab == 1 ? AijuTheme.primary : AijuTheme.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(rightTab == 1 ? AijuTheme.surface : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(3)
+            .background(AijuTheme.surfaceVariant.opacity(0.8))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var planTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("从文稿生成分镜")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(AijuTheme.text)
+            Text("文稿写好后，用专业分镜接口拆成 12 字段镜头，再合成 45 秒视频分镜；不改写台词。")
+                .font(.system(size: 13))
+                .foregroundColor(AijuTheme.textSecondary)
+            Text("当前文稿 \(chars) 字")
+                .font(.system(size: 14))
+                .foregroundColor(AijuTheme.text)
+                .padding(.top, 4)
+            Button {
+                store.regenerateStoryboard()
+            } label: {
+                Text("拆成 45 秒分镜")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(AijuTheme.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.isLoggedIn || store.isStreaming)
+            .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.45)
+            Text("专业分镜按量扣积分，失败自动退；不可用时自动用本地拆分。" + (shotCount > 0 ? " 当前已有 \(shotCount) 条分镜。" : ""))
+                .font(.system(size: 11))
+                .foregroundColor(AijuTheme.textSecondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: "FFFDFB"))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AijuTheme.line.opacity(0.65), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var documentTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !store.isLoggedIn {
+                GuestBannerView()
+            }
+            documentHeader
+            episodeBar
+            documentEditor
+            settingsFold
+            docActionStrip
+            Button {
+                store.regenerateStoryboard()
+            } label: {
+                Text(store.isStreaming ? "正在拆成 45 秒分镜…" : "拆成 45 秒分镜")
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(AijuTheme.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.isLoggedIn || store.isStreaming)
+            .opacity(store.isLoggedIn && !store.isStreaming ? 1 : 0.45)
+            galleryCard
+        }
+    }
+
+    private var documentHeader: some View {
+        HStack(spacing: 6) {
+            Text("小说/剧本文稿")
+                .font(.system(size: 16, weight: .heavy))
+                .foregroundColor(Color(hex: "2B211B"))
+                .lineLimit(1)
+            Text("\(chars) 字")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Color(hex: "7A5A42"))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(hex: "F3EEE5"))
+                .clipShape(Capsule())
+            Text("上限3万字")
+                .font(.system(size: 11))
+                .foregroundColor(Color(hex: "9A8B7C"))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button(docExpanded ? "收起" : "展开编辑") {
+                docExpanded.toggle()
+                if !docExpanded { store.saveProjects() }
+            }
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(docExpanded ? Color(hex: "5F4B3B") : .white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(docExpanded ? Color.white : AijuTheme.primary)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color(hex: "E4D4C4"), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var episodeBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("分集")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(Color(hex: "8A7563"))
+                    .lineLimit(1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(episodes) { ep in
+                            let selected = ep.id == (currentEpisode?.id ?? "")
+                            let label = ep.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "第\(ep.no)集" : ep.title
+                            Button {
+                                store.switchEpisode(ep.id)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(selected ? .white : Color(hex: "6B5B4E"))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? Color(hex: "F1642B") : Color.white)
+                                    .overlay(Capsule().stroke(selected ? Color(hex: "F1642B") : Color(hex: "E4D4C4"), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!store.isLoggedIn)
+                            .opacity(store.isLoggedIn ? 1 : 0.55)
+                        }
+                    }
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        store.addEpisode()
+                        docExpanded = true
+                    } label: {
+                        Text("+ 新建一集")
+                            .font(.system(size: 12.5, weight: .heavy))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 9)
+                            .background(Color(hex: "F1642B"))
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.isLoggedIn)
+                    .opacity(store.isLoggedIn ? 1 : 0.45)
+
+                    flatDocButton("按集拆分") {
+                        if episodes.contains(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                            showSplitConfirm = true
+                        } else {
+                            store.splitEpisodesFromCurrentDocument()
+                        }
+                    }
+                    flatDocButton("重命名本集") {
+                        renameText = currentEpisode?.title ?? "第1集"
+                        showRename = true
+                    }
+                    flatDocButton("删除本集", danger: true) {
+                        store.deleteCurrentEpisode()
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(hex: "FFF7EF"))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color(hex: "ECDDCD"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+
+    private func flatDocButton(_ title: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundColor(danger ? Color(hex: "B42318") : Color(hex: "5F4B3B"))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(Color.white)
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(danger ? Color(hex: "FFD5CC") : Color(hex: "E4D4C4"), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.isLoggedIn)
+        .opacity(store.isLoggedIn ? 1 : 0.45)
+    }
+
+    private var documentEditor: some View {
+        ZStack(alignment: .topLeading) {
+            if documentText.isEmpty {
+                Text("粘贴小说/剧本，或上传 TXT / PDF / DOCX…")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(hex: "9A8B7C"))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: Binding(
+                get: { store.currentDocument },
+                set: { store.updateCurrentDocument($0) }
+            ))
+            .font(.system(size: 13))
+            .foregroundColor(Color(hex: "2B211B"))
+            .padding(.horizontal, 3)
+            .padding(.vertical, 2)
+            .frame(minHeight: docExpanded ? 200 : 66, maxHeight: docExpanded ? 260 : 66)
+            .scrollContentBackground(.hidden)
+            .background(Color.clear)
+            .disabled(!store.isLoggedIn || !docExpanded)
+            .opacity(store.isLoggedIn ? 1 : 0.72)
+            if store.isLoggedIn && !docExpanded {
+                Color.clear.contentShape(Rectangle()).onTapGesture { docExpanded = true }
+            }
+        }
+        .background(Color(hex: "FFFDFB"))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(hex: "E4D4C4"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var settingsFold: some View {
+        VStack(spacing: 0) {
+            Button {
+                settingsOpen.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Text("镜头设置")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundColor(Color(hex: "2B211B"))
+                    Text(settingsSummary)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Color(hex: "7A6A5A"))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: settingsOpen ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Color(hex: "8A7563"))
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if settingsOpen {
+                settingsPanel
+                    .padding(.horizontal, 11)
+                    .padding(.bottom, 11)
+            }
+        }
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color(hex: "E4D4C4"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private var settingsPanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], alignment: .leading, spacing: 9) {
+                settingsPicker("题材", selection: Binding(
+                    get: { sb.genre },
+                    set: { v in var s = sb; s.genre = v; store.updateEpisodeSettings(s) }
+                ), options: [("都市短剧", "都市短剧"), ("古装", "古装"), ("甜宠", "甜宠"), ("悬疑", "悬疑"), ("逆袭", "逆袭"), ("喜剧", "喜剧"), ("自定义", "自定义")])
+
+                settingsPicker("画幅", selection: Binding(
+                    get: { sb.ratio },
+                    set: { v in var s = sb; s.ratio = v; store.updateEpisodeSettings(s) }
+                ), options: [("9:16", "9:16"), ("16:9", "16:9"), ("1:1", "1:1"), ("4:3", "4:3")])
+
+                settingsPicker("镜头密度", selection: Binding(
+                    get: { sb.density },
+                    set: { v in var s = sb; s.density = v; store.updateEpisodeSettings(s) }
+                ), options: [("compact", "紧凑（镜头多）"), ("standard", "标准"), ("relaxed", "舒缓（镜头少）")])
+
+                settingsPicker("单镜头最短", selection: Binding(
+                    get: { String(sb.minSeconds) },
+                    set: { v in var s = sb; s.minSeconds = Int(v) ?? 2; store.updateEpisodeSettings(s) }
+                ), options: [("1", "1 秒"), ("2", "2 秒"), ("3", "3 秒")])
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("保留台词")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(Color(hex: "7A6A5A"))
+                Button {
+                    var s = sb
+                    s.keepDialogue.toggle()
+                    store.updateEpisodeSettings(s)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: sb.keepDialogue ? "checkmark.square.fill" : "square")
+                            .foregroundColor(sb.keepDialogue ? Color(hex: "D2521C") : Color(hex: "8A7563"))
+                        Text("保留角色台词")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(Color(hex: "2B211B"))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color(hex: "FFFDF9"))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(hex: "E4D4C4"), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!store.isLoggedIn)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func settingsPicker(_ label: String, selection: Binding<String>, options: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Color(hex: "7A6A5A"))
+            Picker(label, selection: selection) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, item in
+                    Text(item.1).tag(item.0)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(hex: "FFFDF9"))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(hex: "E4D4C4"), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .disabled(!store.isLoggedIn)
+        }
+    }
+
+    private var docActionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                flatDocButton("上传文档") { showDocImporter = true }
+                flatDocButton("本地文件") { showDocImporter = true }
+                flatDocButton("清空本集", danger: true) { showClearConfirm = true }
+                flatDocButton("保存本集") {
+                    store.saveCurrentEpisode()
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private var galleryCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本集图片")
+                        .font(.system(size: 15, weight: .heavy))
+                        .foregroundColor(Color(hex: "2B211B"))
+                    Text("\(currentEpisode?.title ?? "第1集") · 分镜图和人物图会显示在这里")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(hex: "9A8B7C"))
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text("0 张")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(Color(hex: "7A5A42"))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color(hex: "F3EEE5"))
+                    .clipShape(Capsule())
+            }
+            Text("本集还没有图片：先点「拆成 45 秒分镜」，再到「方案」生成人物图或分镜图。")
+                .font(.system(size: 12.5))
+                .foregroundColor(Color(hex: "2B211B"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(hex: "ECDDCD"), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
