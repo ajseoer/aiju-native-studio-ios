@@ -457,6 +457,7 @@ final class SduiModel: ObservableObject {
                     let msg = interpolate(sduiStr(o, "success_message", "请求成功")).trimmingCharacters(in: .whitespacesAndNewlines)
                     showToast(msg.isEmpty ? "请求成功" : msg)
                 } catch {
+                    if sduiBool(o, "silent", false) { return }
                     let m = (error as? VoiceApiError)?.message ?? error.localizedDescription
                     showToast("请求失败：\(m)")
                 }
