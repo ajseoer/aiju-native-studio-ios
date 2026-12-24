@@ -370,7 +370,16 @@ final class AijuVoiceApi {
         let p = (clean.hasPrefix("/") || clean.hasPrefix("http://") || clean.hasPrefix("https://")) ? clean : "/" + clean
         let m = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let useMethod = m.isEmpty ? "GET" : m
-        return try await requestJSON(p, method: useMethod, body: (useMethod == "GET" || useMethod == "HEAD") ? nil : (body ?? [:]), auth: true)
+        let payload = (useMethod == "GET" || useMethod == "HEAD") ? nil : (body ?? [:])
+        let gpuPrefix = "/aiju/studio/live-gpu"
+        if p.hasPrefix(gpuPrefix) {
+            return try await gpuRequest(String(p.dropFirst(gpuPrefix.count)), method: useMethod, body: payload)
+        }
+        let livePrefix = "/aiju/studio/live-api"
+        if p.hasPrefix(livePrefix) {
+            return try await liveApiRequest(String(p.dropFirst(livePrefix.count)), method: useMethod, body: payload)
+        }
+        return try await requestJSON(p, method: useMethod, body: payload, auth: true)
     }
 
     func fetchRuleLibrary(path: String) async throws -> [String: Any] {
