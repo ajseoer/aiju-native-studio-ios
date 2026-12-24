@@ -1,0 +1,234 @@
+import SwiftUI
+import WebKit
+import UniformTypeIdentifiers
+import UIKit
+
+/// 纯网页壳模式：APP 直接承载 ainiseo.com 网页端工作台，网页端发布后 APP 实时生效。
+struct WebShellView: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        webView.scrollView.keyboardDismissMode = .interactive
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1)
+        webView.scrollView.backgroundColor = UIColor(red: 1, green: 0.98, blue: 0.95, alpha: 1)
+        let refresh = UIRefreshControl()
+        refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
+        webView.scrollView.refreshControl = refresh
+        context.coordinator.webView = webView
+        context.coordinator.loadHome()
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.appWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
+        weak var webView: WKWebView?
+        private var openPanelCompletion: (([URL]?) -> Void)?
+        private var lastForegroundCheck: TimeInterval = 0
+
+        func loadHome() {
+            let ts = Int(Date().timeIntervalSince1970 * 1000)
+            guard let url = URL(string: "https://ainiseo.com/aiju/studio/?t=\(ts)") else { return }
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            webView?.load(req)
+        }
+
+        @objc func handleRefresh(_ sender: UIRefreshControl) {
+            loadHome()
+        }
+
+        @objc func appWillEnterForeground() {
+            let now = Date().timeIntervalSince1970
+            guard now - lastForegroundCheck > 2 else { return }
+            lastForegroundCheck = now
+            checkWebUpdate()
+        }
+
+        private func checkWebUpdate() {
+            guard let webView = webView else { return }
+            let js = "(function(){try{return Array.from(document.scripts||[]).map(function(s){return s.src||''}).join(' ')}catch(e){return ''}})()"
+            webView.evaluateJavaScript(js) { [weak self] result, _ in
+                guard let self = self else { return }
+                let current = (result as? String) ?? ""
+                guard let url = URL(string: "https://ainiseo.com/aiju/studio/?t=\(Int(Date().timeIntervalSince1970 * 1000))") else { return }
+                var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                req.timeoutInterval = 8
+                URLSession.shared.dataTask(with: req) { data, _, _ in
+                    var latest = ""
+                    if let data = data, let html = String(data: data, encoding: .utf8),
+                       let regex = try? NSRegularExpression(pattern: "app\\.latest\\.js\\?v=([^\"'&\\s]+)"),
+                       let m = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                       let r = Range(m.range(at: 1), in: html) {
+                        latest = String(html[r])
+                    }
+                    DispatchQueue.main.async {
+                        if !latest.isEmpty && !current.contains("v=" + latest) {
+                            self.loadHome()
+                        } else {
+                            webView.evaluateJavaScript("window.__aijuRealtimeReconnect && window.__aijuRealtimeReconnect();", completionHandler: nil)
+                        }
+                    }
+                }.resume()
+            }
+        }
+
+        private func isInternal(_ url: URL) -> Bool {
+            let scheme = (url.scheme ?? "").lowercased()
+            if scheme == "about" || scheme == "blob" || scheme == "data" { return true }
+            if scheme != "http" && scheme != "https" { return false }
+            let host = (url.host ?? "").lowercased()
+            return host == "ainiseo.com" || host.hasSuffix(".ainiseo.com")
+        }
+
+        private func openExternal(_ url: URL) {
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            }
+        }
+
+        private func topController() -> UIViewController? {
+            var root: UIViewController?
+            for scene in UIApplication.shared.connectedScenes {
+                if let ws = scene as? UIWindowScene,
+                   let w = ws.windows.first(where: { $0.isKeyWindow }) ?? ws.windows.first {
+                    root = w.rootViewController
+                    break
+                }
+            }
+            var vc = root
+            while let p = vc?.presentedViewController { vc = p }
+            return vc
+        }
+
+        // MARK: - WKNavigationDelegate
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.allow)
+                return
+            }
+            let scheme = (url.scheme ?? "").lowercased()
+            if scheme == "itms-services" || scheme == "tel" || scheme == "mailto" || scheme == "weixin" || scheme == "alipays" {
+                openExternal(url)
+                decisionHandler(.cancel)
+                return
+            }
+            if scheme == "http" || scheme == "https" {
+                if isInternal(url) {
+                    decisionHandler(.allow)
+                } else {
+                    openExternal(url)
+                    decisionHandler(.cancel)
+                }
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = navigationAction.request.url {
+                if isInternal(url) {
+                    webView.load(navigationAction.request)
+                } else {
+                    openExternal(url)
+                }
+            }
+            return nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            webView.scrollView.refreshControl?.endRefreshing()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            webView.scrollView.refreshControl?.endRefreshing()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            webView.scrollView.refreshControl?.endRefreshing()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            loadHome()
+        }
+
+        // MARK: - WKUIDelegate
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+            DispatchQueue.main.async {
+                guard let vc = self.topController() else { completionHandler(); return }
+                let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
+                vc.present(alert, animated: true)
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+            DispatchQueue.main.async {
+                guard let vc = self.topController() else { completionHandler(false); return }
+                let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+                alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+                vc.present(alert, animated: true)
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+            DispatchQueue.main.async {
+                guard let vc = self.topController() else { completionHandler(nil); return }
+                let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                alert.addTextField { tf in tf.text = defaultText }
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+                alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+                    completionHandler(alert.textFields?.first?.text)
+                })
+                vc.present(alert, animated: true)
+            }
+        }
+
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+            DispatchQueue.main.async {
+                guard let vc = self.topController() else { completionHandler(nil); return }
+                self.openPanelCompletion = completionHandler
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.item], asCopy: true)
+                picker.delegate = self
+                picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+                vc.present(picker, animated: true)
+            }
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            openPanelCompletion?(urls)
+            openPanelCompletion = nil
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            openPanelCompletion?(nil)
+            openPanelCompletion = nil
+        }
+    }
+}
