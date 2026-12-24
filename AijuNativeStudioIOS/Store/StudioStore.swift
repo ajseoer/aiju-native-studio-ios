@@ -489,9 +489,9 @@ final class StudioStore: ObservableObject {
                     ), at: 0)
                 }
             }
-            cloudRestoring = false
             autoSelectProjectIfNeeded()
             saveProjects()
+            cloudRestoring = false
             if let sel = selectedProjectID, projects.contains(where: { $0.id == sel }) {
                 videoURL = defaults.string(forKey: cloudVideoPrefix + sel)
                 loadAgentStateForCurrentProject()
