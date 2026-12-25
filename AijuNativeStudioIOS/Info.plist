@@ -28,6 +28,8 @@
 	<string>用于网页端拍照上传人物图或视频素材</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于网页端上传图片或视频素材</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将生成的视频保存到系统相册</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

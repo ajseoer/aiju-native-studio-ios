@@ -20,6 +20,7 @@ targets:
         NSMicrophoneUsageDescription: "用于录制音色样本、语音输入及网页端录音功能"
         NSCameraUsageDescription: "用于网页端拍照上传人物图或视频素材"
         NSPhotoLibraryUsageDescription: "用于网页端上传图片或视频素材"
+        NSPhotoLibraryAddUsageDescription: "用于将生成的视频保存到系统相册"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -32,8 +33,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiju.studio.ios
         PRODUCT_NAME: AijuStudio
-        MARKETING_VERSION: 1.2.34
-        CURRENT_PROJECT_VERSION: 41
+        MARKETING_VERSION: 1.2.35
+        CURRENT_PROJECT_VERSION: 42
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.9"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

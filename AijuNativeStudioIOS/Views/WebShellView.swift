@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 import UIKit
+import Photos
 
 /// 纯网页壳模式：APP 直接承载 ainiseo.com 网页端工作台，网页端发布后 APP 实时生效。
 struct WebShellView: UIViewRepresentable {
@@ -22,6 +23,11 @@ struct WebShellView: UIViewRepresentable {
             if (!window.AijuNative.setBackgroundTask) {
               window.AijuNative.setBackgroundTask = function(active){
                 try { window.webkit.messageHandlers.aijuNative.postMessage({action:'setBackgroundTask', active: !!active}); } catch(e) {}
+              };
+            }
+            if (!window.AijuNative.saveVideoToGallery) {
+              window.AijuNative.saveVideoToGallery = function(url, name){
+                try { window.webkit.messageHandlers.aijuNative.postMessage({action:'saveVideoToGallery', url:String(url||''), name:String(name||'')}); } catch(e) {}
               };
             }
           } catch(e) {}
@@ -272,6 +278,71 @@ struct WebShellView: UIViewRepresentable {
             if action == "setBackgroundTask" {
                 let active = (body["active"] as? Bool) ?? false
                 BackgroundAudioKeeper.shared.setTaskActive(active)
+            } else if action == "saveVideoToGallery" {
+                let url = (body["url"] as? String) ?? ""
+                let name = (body["name"] as? String) ?? ""
+                saveVideoToPhotos(urlString: url, fileName: name)
+            }
+        }
+
+        // MARK: - 保存视频到系统相册
+
+        private func showGalleryToast(_ text: String) {
+            DispatchQueue.main.async {
+                guard let vc = self.topController() else { return }
+                let alert = UIAlertController(title: nil, message: text, preferredStyle: .alert)
+                vc.present(alert, animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    alert.dismiss(animated: true)
+                }
+            }
+        }
+
+        private func saveVideoToPhotos(urlString: String, fileName: String) {
+            guard let url = URL(string: urlString),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                showGalleryToast("视频地址无效")
+                return
+            }
+            showGalleryToast("正在保存视频到相册…")
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+                guard status == .authorized || status == .limited else {
+                    self?.showGalleryToast("请在系统设置中允许访问相册")
+                    return
+                }
+                let task = URLSession.shared.downloadTask(with: url) { tmpURL, _, error in
+                    guard let tmpURL = tmpURL, error == nil else {
+                        self?.showGalleryToast("视频下载失败：" + (error?.localizedDescription ?? "网络错误"))
+                        return
+                    }
+                    var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if name.isEmpty { name = "aiju_video.mp4" }
+                    name = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
+                    let lower = name.lowercased()
+                    if !(lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".m4v")) {
+                        name += ".mp4"
+                    }
+                    let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                    try? FileManager.default.removeItem(at: dest)
+                    do {
+                        try FileManager.default.moveItem(at: tmpURL, to: dest)
+                    } catch {
+                        self?.showGalleryToast("保存失败：无法写入临时文件")
+                        return
+                    }
+                    PHPhotoLibrary.shared().performChanges({
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: dest)
+                    }) { success, error in
+                        try? FileManager.default.removeItem(at: dest)
+                        if success {
+                            self?.showGalleryToast("视频已保存到相册")
+                        } else {
+                            self?.showGalleryToast("保存到相册失败：" + (error?.localizedDescription ?? "未知错误"))
+                        }
+                    }
+                }
+                task.resume()
             }
         }
     }
