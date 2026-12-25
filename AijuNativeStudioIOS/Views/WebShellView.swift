@@ -12,6 +12,22 @@ struct WebShellView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        BackgroundAudioKeeper.shared.activate()
+        let ucc = config.userContentController
+        ucc.add(context.coordinator, name: "aijuNative")
+        let bridgeJS = """
+        (function(){
+          try {
+            if (!window.AijuNative) window.AijuNative = {};
+            if (!window.AijuNative.setBackgroundTask) {
+              window.AijuNative.setBackgroundTask = function(active){
+                try { window.webkit.messageHandlers.aijuNative.postMessage({action:'setBackgroundTask', active: !!active}); } catch(e) {}
+              };
+            }
+          } catch(e) {}
+        })();
+        """
+        ucc.addUserScript(WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 首次升级到网页壳时迁移老原生 APP 的登录 token 到网页 localStorage，避免重新登录。
         let defaults = UserDefaults.standard
         let oldToken = (defaults.string(forKey: "aiju_auth_token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,12 +68,13 @@ struct WebShellView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "aijuNative")
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         private var openPanelCompletion: (([URL]?) -> Void)?
         private var lastForegroundCheck: TimeInterval = 0
@@ -244,6 +261,18 @@ struct WebShellView: UIViewRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             openPanelCompletion?(nil)
             openPanelCompletion = nil
+        }
+
+        // MARK: - WKScriptMessageHandler
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "aijuNative",
+                  let body = message.body as? [String: Any],
+                  let action = body["action"] as? String else { return }
+            if action == "setBackgroundTask" {
+                let active = (body["active"] as? Bool) ?? false
+                BackgroundAudioKeeper.shared.setTaskActive(active)
+            }
         }
     }
 }
