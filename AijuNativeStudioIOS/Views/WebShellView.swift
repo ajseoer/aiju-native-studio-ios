@@ -84,6 +84,9 @@ struct WebShellView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var openPanelCompletion: (([URL]?) -> Void)?
         private var lastForegroundCheck: TimeInterval = 0
+        private var galleryProgressView: UIView?
+        private var galleryProgressLabel: UILabel?
+        private var galleryProgressBar: UIProgressView?
 
         func loadHome() {
             let ts = Int(Date().timeIntervalSince1970 * 1000)
@@ -298,51 +301,229 @@ struct WebShellView: UIViewRepresentable {
             }
         }
 
-        private func saveVideoToPhotos(urlString: String, fileName: String) {
-            guard let url = URL(string: urlString),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else {
-                showGalleryToast("视频地址无效")
-                return
+        private func buildGalleryProgressViewIfNeeded() {
+            if galleryProgressView != nil { return }
+            guard let host = topController()?.view else { return }
+            let box = UIView()
+            box.backgroundColor = UIColor(red: 1.0, green: 0.992, blue: 0.976, alpha: 1.0)
+            box.layer.cornerRadius = 16
+            box.layer.borderWidth = 1
+            box.layer.borderColor = UIColor(red: 0.91, green: 0.86, blue: 0.82, alpha: 1.0).cgColor
+            box.layer.shadowColor = UIColor.black.cgColor
+            box.layer.shadowOpacity = 0.16
+            box.layer.shadowRadius = 12
+            box.layer.shadowOffset = CGSize(width: 0, height: 4)
+            box.translatesAutoresizingMaskIntoConstraints = false
+            let label = UILabel()
+            label.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+            label.textColor = UIColor(red: 0.13, green: 0.09, blue: 0.07, alpha: 1.0)
+            label.text = "正在保存到相册 0%"
+            label.translatesAutoresizingMaskIntoConstraints = false
+            let bar = UIProgressView(progressViewStyle: .bar)
+            bar.progressTintColor = UIColor(red: 1.0, green: 0.416, blue: 0.169, alpha: 1.0)
+            bar.trackTintColor = UIColor(red: 0.95, green: 0.91, blue: 0.87, alpha: 1.0)
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(label)
+            box.addSubview(bar)
+            host.addSubview(box)
+            NSLayoutConstraint.activate([
+                box.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 16),
+                box.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -16),
+                box.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -96),
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
+                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+                bar.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 8),
+                bar.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+                bar.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+                bar.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12)
+            ])
+            galleryProgressView = box
+            galleryProgressLabel = label
+            galleryProgressBar = bar
+        }
+
+        private func showGalleryProgress(_ pct: Double, text: String? = nil) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.buildGalleryProgressViewIfNeeded()
+                let p = max(0.0, min(100.0, pct))
+                self.galleryProgressView?.isHidden = false
+                self.galleryProgressBar?.setProgress(Float(p / 100.0), animated: true)
+                self.galleryProgressLabel?.text = text ?? "正在保存到相册 \(Int(p))%"
             }
-            showGalleryToast("正在保存视频到相册…")
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
-                guard status == .authorized || status == .limited else {
-                    self?.showGalleryToast("请在系统设置中允许访问相册")
-                    return
+        }
+
+        private func hideGalleryProgress() {
+            DispatchQueue.main.async { [weak self] in
+                self?.galleryProgressView?.isHidden = true
+            }
+        }
+
+        private func directVideoURL(_ raw: String) -> URL? {
+            guard let url = URL(string: raw) else { return nil }
+            if url.path == "/api/download",
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let file = comps.queryItems?.first(where: { $0.name == "file" })?.value,
+               !file.isEmpty {
+                let baseName = (file as NSString).lastPathComponent
+                if let encoded = baseName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+                    var portPart = ""
+                    if let port = url.port { portPart = ":\(port)" }
+                    if let direct = URL(string: "\(url.scheme ?? "https")://\(url.host ?? "ainiseo.com")\(portPart)/mj/files/\(encoded)") {
+                        return direct
+                    }
                 }
-                let task = URLSession.shared.downloadTask(with: url) { tmpURL, _, error in
-                    guard let tmpURL = tmpURL, error == nil else {
-                        self?.showGalleryToast("视频下载失败：" + (error?.localizedDescription ?? "网络错误"))
-                        return
-                    }
-                    var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if name.isEmpty { name = "aiju_video.mp4" }
-                    name = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
-                    let lower = name.lowercased()
-                    if !(lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".m4v")) {
-                        name += ".mp4"
-                    }
-                    let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-                    try? FileManager.default.removeItem(at: dest)
+            }
+            return url
+        }
+
+        private func fmtStorageMB(_ bytes: Int64) -> String {
+            String(format: "%.1fMB", Double(bytes) / 1048576.0)
+        }
+
+        private func probeVideoSize(_ url: URL) async throws -> Int64 {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 30
+            req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+            req.setValue("Mozilla/5.0 AijuStudio/1.2.36", forHTTPHeaderField: "User-Agent")
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw NSError(domain: "aiju.gallery", code: 1, userInfo: [NSLocalizedDescriptionKey: "服务器没有返回视频信息"])
+            }
+            if http.statusCode == 206,
+               let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let totalPart = cr.split(separator: "/").last,
+               let total = Int64(totalPart.trimmingCharacters(in: .whitespaces)) {
+                return total
+            }
+            if (200..<300).contains(http.statusCode) && http.expectedContentLength > 0 {
+                return http.expectedContentLength
+            }
+            throw NSError(domain: "aiju.gallery", code: 2, userInfo: [NSLocalizedDescriptionKey: "获取视频大小失败 HTTP \(http.statusCode)"])
+        }
+
+        private func downloadVideoChunked(url: URL, total: Int64, to dest: URL, progress: @escaping (Double) -> Void) async throws {
+            if total <= 0 { throw NSError(domain: "aiju.gallery", code: 3, userInfo: [NSLocalizedDescriptionKey: "视频大小无效"]) }
+            let fm = FileManager.default
+            if !fm.createFile(atPath: dest.path, contents: nil, attributes: nil) {
+                throw NSError(domain: "aiju.gallery", code: 4, userInfo: [NSLocalizedDescriptionKey: "无法创建临时文件"])
+            }
+            let fh = try FileHandle(forWritingTo: dest)
+            defer { try? fh.close() }
+            try fh.truncate(atOffset: UInt64(total))
+            let chunkSize: Int64 = 3 * 1024 * 1024
+            var start: Int64 = 0
+            while start < total {
+                let end = min(total - 1, start + chunkSize - 1)
+                var pos = start
+                var attempt = 0
+                var lastErr: Error?
+                while pos <= end && attempt < 12 {
+                    attempt += 1
                     do {
-                        try FileManager.default.moveItem(at: tmpURL, to: dest)
+                        var req = URLRequest(url: url)
+                        req.timeoutInterval = 120
+                        req.setValue("Mozilla/5.0 AijuStudio/1.2.36", forHTTPHeaderField: "User-Agent")
+                        req.setValue("bytes=\(pos)-\(end)", forHTTPHeaderField: "Range")
+                        let (data, resp) = try await URLSession.shared.data(for: req)
+                        guard let http = resp as? HTTPURLResponse else {
+                            throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "网络响应异常"])
+                        }
+                        guard http.statusCode == 206 else {
+                            throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "下载失败 HTTP \(http.statusCode)"])
+                        }
+                        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                           let rangePart = cr.split(separator: " ").last,
+                           let startPart = rangePart.split(separator: "-").first,
+                           let gotStart = Int64(startPart),
+                           gotStart != pos {
+                            throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "分片位置不一致"])
+                        }
+                        guard !data.isEmpty else {
+                            throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "连接中断"])
+                        }
+                        try fh.seek(toOffset: UInt64(pos))
+                        try fh.write(contentsOf: data)
+                        pos += Int64(data.count)
+                        progress(Double(pos) * 100.0 / Double(total))
+                        if pos <= end {
+                            throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "连接中断，继续重试"])
+                        }
                     } catch {
-                        self?.showGalleryToast("保存失败：无法写入临时文件")
-                        return
-                    }
-                    PHPhotoLibrary.shared().performChanges({
-                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: dest)
-                    }) { success, error in
-                        try? FileManager.default.removeItem(at: dest)
-                        if success {
-                            self?.showGalleryToast("视频已保存到相册")
-                        } else {
-                            self?.showGalleryToast("保存到相册失败：" + (error?.localizedDescription ?? "未知错误"))
+                        lastErr = error
+                        if attempt < 12 {
+                            let ns = UInt64(600_000_000 * min(attempt, 4))
+                            try? await Task.sleep(nanoseconds: ns)
                         }
                     }
                 }
-                task.resume()
+                if pos <= end {
+                    throw lastErr ?? NSError(domain: "aiju.gallery", code: 6, userInfo: [NSLocalizedDescriptionKey: "下载分片超时"])
+                }
+                start = end + 1
+            }
+        }
+
+        private func saveVideoToPhotos(urlString: String, fileName: String) {
+            /* 20261226 ios_gallery_robust: 分段断点下载 + 进度显示 + 直接写入系统相册 */
+            guard let url = directVideoURL(urlString) else {
+                showGalleryToast("视频地址无效")
+                return
+            }
+            showGalleryProgress(0, text: "正在准备保存到相册…")
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+                guard let self = self else { return }
+                guard status == .authorized || status == .limited else {
+                    self.hideGalleryProgress()
+                    self.showGalleryToast("请在系统设置中允许访问相册")
+                    return
+                }
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    var dest: URL?
+                    do {
+                        let total = try await self.probeVideoSize(url)
+                        if let vals = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+                           let cap = vals.volumeAvailableCapacityForImportantUsage,
+                           cap > 0,
+                           cap < total + 2 * 1024 * 1024 {
+                            throw NSError(domain: "aiju.gallery", code: 7, userInfo: [NSLocalizedDescriptionKey: "手机存储空间不足：需要 \(self.fmtStorageMB(total))，当前可用 \(self.fmtStorageMB(cap))，请清理空间后重试"])
+                        }
+                        var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if name.isEmpty { name = "aiju_video.mp4" }
+                        name = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
+                        let lower = name.lowercased()
+                        if !(lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".m4v")) {
+                            name += ".mp4"
+                        }
+                        let target = FileManager.default.temporaryDirectory.appendingPathComponent("aiju_\(Int(Date().timeIntervalSince1970 * 1000))_\(name)")
+                        dest = target
+                        self.showGalleryProgress(0, text: "正在下载并保存到相册 0%")
+                        try await self.downloadVideoChunked(url: url, total: total, to: target) { pct in
+                            self.showGalleryProgress(pct, text: "正在下载并保存到相册 \(Int(pct))%")
+                        }
+                        self.showGalleryProgress(100, text: "正在写入相册 100%")
+                        let _: Bool = try await withCheckedThrowingContinuation { cont in
+                            PHPhotoLibrary.shared().performChanges({
+                                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: target)
+                            }) { success, error in
+                                if success {
+                                    cont.resume(returning: true)
+                                } else {
+                                    cont.resume(throwing: error ?? NSError(domain: "aiju.gallery", code: 8, userInfo: [NSLocalizedDescriptionKey: "写入相册失败"]))
+                                }
+                            }
+                        }
+                        try? FileManager.default.removeItem(at: target)
+                        self.hideGalleryProgress()
+                        self.showGalleryToast("视频已保存到相册")
+                    } catch {
+                        if let target = dest { try? FileManager.default.removeItem(at: target) }
+                        self.hideGalleryProgress()
+                        self.showGalleryToast("保存到相册失败：" + error.localizedDescription)
+                    }
+                }
             }
         }
     }
