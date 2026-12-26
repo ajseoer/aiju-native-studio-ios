@@ -297,6 +297,11 @@ final class LongVideoDraftStore: ObservableObject {
         workTask?.cancel()
         workTask = Task { [weak self] in
             guard let self = self else { return }
+            await self.runGenerateAll(projectId: projectId, drafts: drafts, refUrls: refUrls, model: model)
+        }
+    }
+
+    private func runGenerateAll(projectId: String, drafts: [LongVideoSegmentDraft], refUrls: [String], model: RealVideoModel) async {
             do {
                 var urls: [String] = []
                 var finalSegments: [LongVideoSegmentDraft] = drafts
@@ -380,7 +385,6 @@ final class LongVideoDraftStore: ObservableObject {
                 self.status = "生成失败：\(msg)"
                 self.toast(self.status)
             }
-        }
     }
 
     private func fetchCloudLongJobs() async throws -> [[String: Any]] {
