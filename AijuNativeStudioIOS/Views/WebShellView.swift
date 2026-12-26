@@ -394,7 +394,7 @@ struct WebShellView: UIViewRepresentable {
             if http.statusCode == 206,
                let cr = http.value(forHTTPHeaderField: "Content-Range"),
                let totalPart = cr.split(separator: "/").last,
-               let total = Int64(totalPart.trimmingCharacters(in: .whitespaces)) {
+               let total = Int64(String(totalPart).trimmingCharacters(in: .whitespaces)) {
                 return total
             }
             if (200..<300).contains(http.statusCode) && http.expectedContentLength > 0 {
@@ -436,7 +436,7 @@ struct WebShellView: UIViewRepresentable {
                         if let cr = http.value(forHTTPHeaderField: "Content-Range"),
                            let rangePart = cr.split(separator: " ").last,
                            let startPart = rangePart.split(separator: "-").first,
-                           let gotStart = Int64(startPart),
+                           let gotStart = Int64(String(startPart)),
                            gotStart != pos {
                             throw NSError(domain: "aiju.gallery", code: 5, userInfo: [NSLocalizedDescriptionKey: "分片位置不一致"])
                         }
